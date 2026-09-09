@@ -248,6 +248,18 @@
       "executable": true
     },
     {
+      "source": "scripts/ticket_input.py",
+      "target": ".governance/ticket_input.py",
+      "strategy": "managed",
+      "executable": false
+    },
+    {
+      "source": "scripts/ticket_storage.py",
+      "target": ".governance/ticket_storage.py",
+      "strategy": "managed",
+      "executable": false
+    },
+    {
       "source": "scripts/ticket_allocation.py",
       "target": ".governance/ticket_allocation.py",
       "strategy": "managed",
@@ -548,7 +560,7 @@
       "executable": false
     },
     {
-      "source": "docs/information/local-ci-publication.md",
+      "source": "template/files/LOCAL_CI_PUBLICATION.template.md",
       "target": ".governance/docs/LOCAL_CI_PUBLICATION.md",
       "strategy": "managed",
       "executable": false

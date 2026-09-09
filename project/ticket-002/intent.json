@@ -1,0 +1,132 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-002",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: adopt published governance 0.20.19 required for the requested GitHub publication.",
+  "workstream": "integration",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "requested"
+  },
+  "placement": {
+    "home": "subactor",
+    "shape": "runtime_service",
+    "runtimeOwner": "subactor",
+    "adopt": [
+      "wellmanifest/new-project",
+      "wellmanifest/docs"
+    ]
+  },
+  "allowedPaths": [
+    ".githooks/pre-commit",
+    ".github/workflows/new-project-governance.yml",
+    ".governance/approval-evidence.schema.json",
+    ".governance/change-evaluation.schema.json",
+    ".governance/decision-record.schema.json",
+    ".governance/docs/LOCAL_CI_PUBLICATION.md",
+    ".governance/error/GOV-STANDARD-UPDATE.md",
+    ".governance/error/GOV-WORKTREE-OVERLAP.md",
+    ".governance/governance_check.py",
+    ".governance/intent.schema.json",
+    ".governance/manifest.base.json",
+    ".governance/manifest.json",
+    ".governance/manifest.lock.json",
+    ".governance/package-manifest.json",
+    ".governance/remediation-intent.schema.json",
+    ".governance/remediation_intent.py",
+    ".governance/required-checks.json",
+    ".governance/terminal-receipt-registry.schema.json",
+    ".governance/ticket_activity.py",
+    ".governance/ticket_input.py",
+    ".governance/ticket_storage.py",
+    ".governance/work_continuity.py",
+    ".governance/worktree_overlap_check.py",
+    ".governance/worktree_path_check.py",
+    ".governance/worktrees.lock.json",
+    ".governance/worktrees.schema.json",
+    ".subactor/.gitignore",
+    "AGENTS.md",
+    "project/new-ticket.sh",
+    "project/ticket-002/README.md",
+    "project/ticket-002/intent.json",
+    "scripts/install-agent-hosts.sh",
+    "scripts/runtime.sh"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "aab538013cceb40da3459ad8a487467b1bbc8538",
+    "targetBranch": "main",
+    "outcome": "Verified immutable adoption from 0.20.10 to 0.20.19",
+    "nonGoals": [
+      "Executing repository code",
+      "Unverified LLM answers",
+      "Production deployment"
+    ],
+    "complexity": "L",
+    "estimatedMinutes": 100,
+    "budgets": {
+      "maxImplementationFiles": 15,
+      "maxAffectedComponents": 3,
+      "maxPublicInterfaceChanges": 3,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Python stdlib, SQLite FTS5, restricted query DSL and NL normalization",
+      "components": [
+        {
+          "name": "managed-governance",
+          "paths": [
+            ".governance/**",
+            ".githooks/**",
+            ".github/**",
+            ".subactor/**",
+            "AGENTS.md",
+            "project/new-ticket.sh",
+            "scripts/**",
+            "project/ticket-002/**",
+            "project/TICKETS.md"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [
+        "Private rebuildable SQLite index"
+      ],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Stop local server and rebuild private index; source repositories remain read only."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "./project/governance-check.sh"
+        ],
+        "evidence": "project/ticket-002/README.md"
+      }
+    ],
+    "standardAdoption": {
+      "sourceRepository": "wellmanifest/new-project",
+      "fromRevision": "d5f77d83b3752477cfb95a535d0e1ce77f148576",
+      "toRevision": "3e95fa287dc2991006b95536c3a81326268aa0b8",
+      "managedTargetRestorations": [
+        {
+          "path": ".subactor/.gitignore",
+          "baseDigest": "dd223aed5e053f94c6808ac434368c16eeca7e77218f8426e8cf5e46ae441d03"
+        }
+      ]
+    }
+  }
+}

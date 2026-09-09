@@ -440,17 +440,57 @@ def merge_tree_conflicts(path: Path, left: str, right: str) -> tuple[str, ...] |
     return tuple(sorted(set(conflicted)))
 
 
+def pending_main_imports(path: Path) -> set[str]:
+    """Clean staged imports from the current origin default branch, if proven.
+
+    An unfinished merge exposes already integrated main content as index edits.
+    It is not a competing contribution. Keep reporting that dirty state, but
+    exclude it from overlap attribution only when all local Git reads agree.
+    No fetch or index mutation is needed; unknown or older merge heads retain
+    conservative behavior. Committed feature edits are never exempted.
+    """
+    try:
+        incoming = run_git(path, "rev-parse", "--verify", "MERGE_HEAD")
+        merge_file = Path(run_git(path, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"))
+        if merge_file.read_text(encoding="ascii").splitlines() != [incoming]:
+            return set()  # Octopus merges have more than one source of edits.
+        remote = run_git(path, "rev-parse", "--verify",
+                         f"refs/remotes/origin/{default_branch(path)}")
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", incoming) or incoming != remote:
+            return set()
+        base = run_git(path, "merge-base", "HEAD", incoming)
+
+        def names(*args: str) -> set[str]:
+            return set(run_git(path, *args).split("\0")) - {""}
+
+        staged = names("diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD")
+        different = names("diff", "--cached", "--name-only", "--no-renames", "-z", incoming)
+        unstaged = names("diff", "--name-only", "--no-renames", "-z")
+        untracked = names("ls-files", "--others", "--exclude-standard", "-z")
+        local_commits = names("diff", "--name-only", "--no-renames", "-z", base, "HEAD")
+        # diff --cached includes unresolved paths; retain an explicit check so
+        # equality can never be inferred from a non-stage-zero index entry.
+        unresolved = {entry.split("\t", 1)[1]
+                      for entry in names("ls-files", "--unmerged", "-z")}
+        return staged - different - unstaged - untracked - local_commits - unresolved
+    except (AuditError, IndexError, OSError, UnicodeError):
+        return set()
+
+
 def contested_paths(
     first: "Checkout", second: "Checkout", ignore: tuple[str, ...]
 ) -> tuple[str, ...]:
     """Paths these two checkouts genuinely contend for.
 
-    Compare each dirty delta with the peer's contribution since their shared
-    history, not with everything inherited from the default branch. An inert
-    snapshot at the same HEAD contributes no competing committed change.
-    Unknown ancestry retains the conservative path-intersection fallback.
+    Prefer each writer's contribution relative to the same observed origin
+    default-branch revision. A pair's older common ancestor includes main's
+    history in a fresh writer, even when that writer edits unrelated files.
+    Missing or divergent observations retain the common-ancestor fallback.
     """
+    first_dirty = set(first.dirty_paths) - pending_main_imports(first.path)
+    second_dirty = set(second.dirty_paths) - pending_main_imports(second.path)
     first_changes, second_changes = set(first.changed_paths), set(second.changed_paths)
+    shared_default = False
     if first.head and second.head:
         base = first.head if first.head == second.head else merge_base(first.path, first.head, second.head)
         if base:
@@ -459,11 +499,35 @@ def contested_paths(
             try:
                 first_committed = set(run_git(first.path, "diff", "--name-only", base, first.head).splitlines())
                 second_committed = set(run_git(second.path, "diff", "--name-only", base, second.head).splitlines())
-                first_changes = first_committed | set(first.dirty_paths)
-                second_changes = second_committed | set(second.dirty_paths)
+                first_changes = first_committed | first_dirty
+                second_changes = second_committed | second_dirty
             except AuditError:
                 pass
-    dirty_overlap = (set(first.dirty_paths) & second_changes) | (set(second.dirty_paths) & first_changes)
+        try:
+            first_default = run_git(first.path, "rev-parse", "--verify",
+                                    f"refs/remotes/origin/{default_branch(first.path)}^{{commit}}")
+            second_default = run_git(second.path, "rev-parse", "--verify",
+                                     f"refs/remotes/origin/{default_branch(second.path)}^{{commit}}")
+            if first_default == second_default:
+                first_base = run_git(first.path, "merge-base", first.head, first_default)
+                second_base = run_git(second.path, "merge-base", second.head, second_default)
+                first_committed = set(run_git(first.path, "diff", "--name-only", "--no-renames", first_base, first.head).splitlines())
+                second_committed = set(run_git(second.path, "diff", "--name-only", "--no-renames", second_base, second.head).splitlines())
+                first_renames = run_git(first.path, "diff", "--name-only", "--find-renames",
+                                        "--diff-filter=R", first_base, first.head)
+                second_renames = run_git(second.path, "diff", "--name-only", "--find-renames",
+                                         "--diff-filter=R", second_base, second.head)
+                # Replace both sides only after every strict Git read succeeds.
+                # Rename/directory-rename conflicts can be reported at a path
+                # edited under another name. Preserve the conservative path
+                # model until attribution can follow those identities too.
+                if not first_renames and not second_renames:
+                    first_changes = first_committed | first_dirty
+                    second_changes = second_committed | second_dirty
+                    shared_default = True
+        except AuditError:
+            pass
+    dirty_overlap = (first_dirty & second_changes) | (second_dirty & first_changes)
     conflicts: set[str] = set()
     if first.head and second.head and first.head != second.head:
         if not is_ancestor(first.path, first.head, second.head) and not is_ancestor(
@@ -472,9 +536,14 @@ def contested_paths(
             reported = merge_tree_conflicts(first.path, first.head, second.head)
             if reported is None:
                 # No usable merge-tree: fall back to the path-intersection proxy.
-                conflicts = set(first.changed_paths) & set(second.changed_paths)
+                conflicts = first_changes & second_changes
             else:
                 conflicts = set(reported)
+                if shared_default:
+                    # A branch can conflict with main without contending with
+                    # this particular peer. Keep the conflict in its inventory,
+                    # but require contributions from both writers for pairing.
+                    conflicts &= first_changes & second_changes
     return tuple(
         sorted(
             name
@@ -523,18 +592,46 @@ def active_statuses(root: Path) -> set[str]:
 
 def ticket_scopes(root: Path) -> tuple[tuple[TicketScope, ...], tuple[str, ...]]:
     project = root / "project"
-    if not project.is_dir():
+    storage = run_git(root, "config", "--local", "--default", "files", "--get", "new-project.ticketStorage")
+    virtual = None
+    if storage == "sqlite":
+        try:
+            spec = importlib.util.spec_from_file_location("worktree_ticket_input", Path(__file__).with_name("ticket_input.py"))
+            module = importlib.util.module_from_spec(spec)
+            previous = sys.dont_write_bytecode
+            try:
+                sys.dont_write_bytecode = True
+                spec.loader.exec_module(module)
+            finally:
+                sys.dont_write_bytecode = previous
+            virtual = {item["ticket"]: item["files"] for item in module.configured_records(root)}
+        except Exception as error:
+            raise AuditError("configured SQLite ticket scopes are unavailable") from error
+    elif storage != "files":
+        raise AuditError("unknown ticket storage mode")
+    if virtual is None and not project.is_dir():
         return (), ()
     scopes: list[TicketScope] = []
     errors: list[str] = []
     statuses = active_statuses(root)
     if not statuses:
         return (), ()
-    for directory in sorted(project.iterdir(), key=lambda item: item.name):
-        if not directory.is_dir() or TICKET_DIRECTORY_RE.fullmatch(directory.name) is None:
+    directories = (project / name for name in virtual) if virtual is not None else project.iterdir()
+    for directory in sorted(directories, key=lambda item: item.name):
+        if (virtual is None and not directory.is_dir()) or TICKET_DIRECTORY_RE.fullmatch(directory.name) is None:
             continue
+        override = {}
+        if virtual is not None:
+            try:
+                text = virtual[directory.name]["README.md"][0].decode("utf-8")
+                match = re.search(r"(?mi)^-[ \t]+\*\*Status\*\*:[ \t]*([A-Z_]+)[ \t]*$", text)
+                if match is None:
+                    raise ValueError("ticket status missing")
+                override = {"status_override": match.group(1)}
+            except (KeyError, ValueError) as error:
+                raise AuditError("configured SQLite ticket status is invalid") from error
         try:
-            resolution = resolve_ticket_activity(root, directory, statuses)
+            resolution = resolve_ticket_activity(root, directory, statuses, **override)
         except ActivityError as error:
             errors.append(f"{directory.name}: {error}")
             resolution = None
@@ -543,11 +640,13 @@ def ticket_scopes(root: Path) -> tuple[tuple[TicketScope, ...], tuple[str, ...]]
         intent_path = directory / "intent.json"
         intent: dict[str, Any] = {}
         try:
-            value = json.loads(intent_path.read_text(encoding="utf-8"))
+            raw = virtual[directory.name]["intent.json"][0] if virtual is not None else intent_path.read_bytes()
+            value = json.loads(raw.decode("utf-8"))
             if isinstance(value, dict):
                 intent = value
-        except (OSError, json.JSONDecodeError):
-            pass
+        except (OSError, ValueError, KeyError) as error:
+            if virtual is not None:
+                raise AuditError("configured SQLite ticket intent is invalid") from error
         allowed = intent.get("allowedPaths")
         conflicts = intent.get("conflictsWith")
         scopes.append(
