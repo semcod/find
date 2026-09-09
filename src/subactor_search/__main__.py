@@ -1,0 +1,162 @@
+"""CLI plus a loopback-only, read-only HTTP interface."""
+
+import argparse
+import json
+import statistics
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from .indexer import index_fleet
+from .search import ask, projects, status
+from .storage import default_db
+
+
+def make_server(db_path, host="127.0.0.1", port=8766):
+    if host != "127.0.0.1":
+        raise ValueError("HTTP v1 obsługuje wyłącznie 127.0.0.1.")
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass  # Queries may contain private source terms.
+
+        def do_GET(self):
+            if len(self.path) > 8192:
+                self.reply(414, {"error": "request_too_long"})
+                return
+            # Reject browser-origin requests and nonlocal Host (DNS rebinding).
+            host_header = self.headers.get("Host", "")
+            if host_header.split(":")[0] not in {"127.0.0.1", "localhost"} or self.headers.get("Origin"):
+                self.reply(403, {"error": "local_clients_only"})
+                return
+            url = urlsplit(self.path)
+            try:
+                values = parse_qs(url.query, max_num_fields=10)
+                get = lambda key, default="": values.get(key, [default])[0]
+                if url.path == "/health":
+                    result = status(db_path)
+                elif url.path == "/search":
+                    result = ask(db_path, get("q"), get("mode", "auto"))
+                elif url.path == "/projects":
+                    result = projects(db_path, get("pattern", "*"), int(get("limit", "100")))
+                else:
+                    self.reply(404, {"error": "not_found"})
+                    return
+                self.reply(200, result)
+            except ValueError as exc:
+                self.reply(400, {"error": str(exc)})
+            except Exception:
+                self.reply(500, {"error": "search_unavailable"})
+
+        def reply(self, code, value):
+            raw = json.dumps(value, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(raw)
+
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def benchmark(db_path, rounds=5):
+    if not 1 <= rounds <= 100:
+        raise ValueError("rounds = 1..100")
+    records = projects(db_path, limit=10000)
+    if not records:
+        raise ValueError("Indeks nie zawiera projektów.")
+    # Probe distributed projects as well as fleet-wide text, on the existing index.
+    sample = records[::max(1, len(records) // 5)][:5]
+    queries = ["project:" + p["id"] for p in sample] + [
+        "text:sqlite limit:5", "topic:tests limit:5",
+        "Jak uruchomić " + sample[0]["id"] + "?"]
+    durations, outcomes = [], []
+    for _ in range(rounds):
+        for query in queries:
+            start = time.perf_counter()
+            result = ask(db_path, query)
+            elapsed = (time.perf_counter() - start) * 1000
+            durations.append(elapsed)
+            outcomes.append({"query": query, "ms": round(elapsed, 3),
+                             "status": result["status"], "hits": len(result["evidence"])})
+    ordered = sorted(durations)
+    return {"schema": "subactor.search/benchmark/v1", "projects": len(records),
+            "queries": len(durations), "budget_ms": 15000,
+            "p50_ms": round(statistics.median(durations), 3),
+            "p95_ms": round(ordered[max(0, int(len(ordered) * 0.95) - 1)], 3),
+            "max_ms": round(max(durations), 3), "within_budget": max(durations) < 15000,
+            "method": "sequential library calls, connection per query; existing index; includes retrieval and formatting",
+            "samples": outcomes}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="subactor-search")
+    parser.add_argument("--db", type=Path, default=default_db())
+    commands = parser.add_subparsers(dest="command", required=True)
+    index = commands.add_parser("index", help="Build/refresh the local fleet snapshot")
+    index.add_argument("--root", type=Path, default=Path.home() / "github")
+    index.add_argument("--org", action="append", default=[])
+    index.add_argument("--max-files", type=int, default=80)
+    index.add_argument("--max-bytes", type=int, default=524288)
+    index.add_argument("--workers", type=int, default=4)
+    search = commands.add_parser("ask", help="Query in DSL or Polish/English NL")
+    search.add_argument("query")
+    search.add_argument("--mode", choices=["auto", "dsl", "nl"], default="auto")
+    search.add_argument("--json", action="store_true")
+    listing = commands.add_parser("projects", help="Machine-readable project map")
+    listing.add_argument("--pattern", default="*")
+    listing.add_argument("--limit", type=int, default=10000)
+    commands.add_parser("status")
+    bench = commands.add_parser("benchmark")
+    bench.add_argument("--rounds", type=int, default=5)
+    serve = commands.add_parser("serve")
+    serve.add_argument("--port", type=int, default=8766)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "index":
+            def progress(project, count):
+                if count % 25 == 0:
+                    print(f"Indexed {count}: {project}", file=sys.stderr, flush=True)
+            result = index_fleet(args.db, args.root, args.org, args.max_files, args.max_bytes,
+                                 args.workers, progress)
+        elif args.command == "ask":
+            result = ask(args.db, args.query, args.mode)
+            if not args.json:
+                print(result["answer"])
+                print(f'\nDSL: {result["dsl"]}\nCzas: {result["elapsed_ms"]} ms')
+                print("Źródło: snapshot indeksu; aktualność i pokrycie dostępne z --json.")
+                return 0
+        elif args.command == "projects":
+            result = projects(args.db, args.pattern, args.limit)
+        elif args.command == "status":
+            result = status(args.db)
+        elif args.command == "benchmark":
+            result = benchmark(args.db, args.rounds)
+        else:
+            status(args.db)
+            server = make_server(args.db, port=args.port)
+            print(f"http://127.0.0.1:{server.server_port}", flush=True)
+            try:
+                server.serve_forever()
+            finally:
+                server.server_close()
+            return 0
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if args.command == "benchmark" and not result["within_budget"]:
+            return 1
+        if args.command == "index" and result["failed"]:
+            return 1
+        return 0
+    except (ValueError, OSError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

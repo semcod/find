@@ -1,0 +1,143 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-001",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: create and publish subactor/search on GitHub; test cited DSL/NL search against current local tasks.",
+  "workstream": "integration",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P2",
+    "origin": "requested"
+  },
+  "placement": {
+    "home": "subactor",
+    "shape": "runtime_service",
+    "runtimeOwner": "subactor",
+    "adopt": [
+      "wellmanifest/new-project",
+      "wellmanifest/docs"
+    ]
+  },
+  "allowedPaths": [
+    "src/**",
+    "tests/**",
+    "docs/**",
+    "README.md",
+    "pyproject.toml",
+    "VERSION",
+    "CHANGELOG.md",
+    "TODO.md",
+    "project/TICKETS.md",
+    "project/ticket-001/**",
+    ".gitignore",
+    ".governance/docs.json",
+    ".subactor/.gitignore",
+    ".governance/required-checks.json",
+    ".governance/manifest.json"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [
+    "python"
+  ],
+  "dependsOn": [
+    "ticket-002"
+  ],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "9b6376f010629233d045959eb14ca69aa8f9c947",
+    "targetBranch": "main",
+    "outcome": "Published fleet search with cited DSL/NL answers, measured latency and current-task acceptance",
+    "nonGoals": [
+      "Executing repository code",
+      "Unverified LLM answers",
+      "Production deployment"
+    ],
+    "complexity": "L",
+    "estimatedMinutes": 100,
+    "budgets": {
+      "maxImplementationFiles": 15,
+      "maxAffectedComponents": 3,
+      "maxPublicInterfaceChanges": 3,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Python stdlib, SQLite FTS5, restricted query DSL and NL normalization",
+      "components": [
+        {
+          "name": "search",
+          "paths": [
+            "src/**"
+          ]
+        },
+        {
+          "name": "acceptance",
+          "paths": [
+            "tests/**"
+          ]
+        },
+        {
+          "name": "contracts",
+          "paths": [
+            "docs/**",
+            "pyproject.toml",
+            ".gitignore",
+            ".governance/**",
+            ".subactor/.gitignore",
+            "README.md",
+            "CHANGELOG.md"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [
+        "CLI",
+        "HTTP",
+        "DSL"
+      ],
+      "dataChanges": [
+        "Private rebuildable SQLite index"
+      ],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Stop local server and rebuild private index; source repositories remain read only."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "PYTHONPATH=src python3 -m unittest discover -s tests"
+        ],
+        "evidence": "docs/analysis/acceptance.md"
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "PYTHONPATH=src python3 -m subactor_search benchmark"
+        ],
+        "evidence": "docs/analysis/acceptance.md"
+      },
+      {
+        "criterion": "AC-03",
+        "commands": [
+          "PYTHONPATH=src python3 tests/acceptance_fleet.py"
+        ],
+        "evidence": "docs/analysis/acceptance.md"
+      },
+      {
+        "criterion": "AC-04",
+        "commands": [
+          "git push origin HEAD",
+          "gh pr view --json url,headRefOid"
+        ],
+        "evidence": "docs/analysis/acceptance.md"
+      }
+    ]
+  }
+}
