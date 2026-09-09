@@ -77,6 +77,13 @@
       },
       "integration": {
         "ownedPaths": [
+          "src/**",
+          "tests/**",
+          ".gitignore",
+          ".governance/docs.json",
+          ".subactor/.gitignore",
+          "README.md",
+          "CHANGELOG.md",
           ".governance/manifest.base.json",
           ".governance/manifest.json",
           ".governance/manifest.lock.json",

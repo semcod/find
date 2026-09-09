@@ -7,3 +7,9 @@
 /.subactor/receipts/
 /.subactor/cache/
 /.subactor/snapshots/
+__pycache__/
+*.egg-info/
+.venv/
+*.sqlite*
+/dist/
+/build/

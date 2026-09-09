@@ -1,0 +1,338 @@
+"""Bounded filesystem acquisition. Never imports or executes a target project."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+import tomllib
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .storage import connect
+
+VERSION = "indexer/v2"
+SKIP = {".git", ".worktrees", "worktrees", "node_modules", "vendor", "venv", ".venv",
+        "__pycache__", "dist", "build", "target", "project", ".subactor", ".governance",
+        ".idea", ".cache", "backups", "logs", "coverage"}
+LANGS = {".py": "Python", ".js": "JavaScript", ".mjs": "JavaScript", ".ts": "TypeScript",
+         ".tsx": "TypeScript", ".go": "Go", ".rs": "Rust", ".java": "Java", ".php": "PHP",
+         ".rb": "Ruby", ".cs": "C#", ".sh": "Shell", ".cpp": "C++"}
+TEXT = set(LANGS) | {".md", ".rst", ".txt", ".json", ".toml", ".yaml", ".yml",
+                          ".proto", ".sql", ".graphql", ".toon", ".less", ".aql", ".doql"}
+IMPORTANT = {"readme.md": 0, "pyproject.toml": 1, "package.json": 1, "cargo.toml": 1,
+             "go.mod": 1, "dockerfile": 2, "makefile": 2, "requirements.txt": 2,
+             "compose.yaml": 2, "docker-compose.yml": 2}
+REPORT_PATHS = [
+    "map.toon.yaml", "context.md", "analysis.toon", "analysis.json", "todocs.json",
+    "code2llm_output/map.toon.yaml", "code2llm_output/context.md",
+    ".nlp2dsl/registry/environment.json", ".nlp2dsl/registry/environment.yaml",
+    ".nlp2dsl/registry/environment.doql.less",
+]
+TASK_PATH = re.compile(r"project/ticket-[0-9]+/README\.md\Z")
+TASK_STATUS = re.compile(r"(?im)^-\s+\*\*Status\*\*:\s*(IN_PROGRESS|BLOCKED|PLAN)\s*$")
+
+
+def current_tasks(repo):
+    """Read bounded declared task summaries, never participant logs or transcripts."""
+    directory = repo / "project"
+    if directory.is_symlink() or not directory.is_dir():
+        return [], []
+    paths, gaps = [], []
+    for number, entry in enumerate(sorted(directory.iterdir())):
+        if number >= 2000:
+            gaps.append("task_discovery_limit")
+            break
+        rel = str((entry / "README.md").relative_to(repo))
+        if not TASK_PATH.fullmatch(rel) or not safe_file(repo, rel):
+            continue
+        try:
+            with (repo / rel).open("rb") as stream:
+                header = stream.read(4096).decode("utf-8", "replace")
+            if TASK_STATUS.search(header):
+                paths.append(rel)
+        except OSError:
+            gaps.append("task_header_unreadable")
+    return paths, gaps
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def redact(text):
+    text = re.sub(r"(?i)\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,})",
+                  "[REDACTED]", text)
+    text = re.sub(r"(https?://)[^\s/@]+:[^\s/@]+@", r"\1[REDACTED]@", text)
+    text = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9_.-]{16,}", r"\1[REDACTED]", text)
+    text = re.sub(r"(?im)^([^\n]*(?:password|passwd|secret|api[_-]?key|access[_-]?token|private[_-]?key)"
+                  r"[^\n]{0,40}[:=])[^\n]+$", r"\1 [REDACTED]", text)
+    text = re.sub(r"-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----",
+                  "[REDACTED PRIVATE KEY]", text, flags=re.S)
+    return text
+
+
+def safe_file(repo, relative):
+    rel = Path(relative)
+    allowed_task = TASK_PATH.fullmatch(str(rel))
+    if rel.is_absolute() or ".." in rel.parts or any(
+            x in SKIP and not (x == "project" and allowed_task) for x in rel.parts):
+        return False
+    if any(x.startswith(".") and x != ".github" for x in rel.parts) and relative not in REPORT_PATHS:
+        return False
+    lower = rel.name.lower()
+    if any(x in lower for x in ("credential", "secret", ".min.", "lock.json", ".lock", "ai-codex")):
+        return False
+    if lower not in IMPORTANT and rel.suffix.lower() not in TEXT and lower != "go.mod":
+        return False
+    current = repo
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            return False
+    return current.is_file()
+
+
+def git(repo, *args, cap=8_000_000):
+    with tempfile.TemporaryFile() as output:
+        result = subprocess.run(["git", "-C", str(repo), *args], stdout=output,
+                                stderr=subprocess.DEVNULL, timeout=8,
+                                env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+        output.seek(0)
+        raw = output.read(cap + 1)
+    if result.returncode or len(raw) > cap:
+        raise ValueError("git_listing_failed_or_over_budget")
+    return raw
+
+
+def discover(root, organizations=()):
+    root = Path(root).expanduser().resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("Root musi być katalogiem floty owner/project.")
+    projects = []
+    for owner in sorted(root.iterdir()):
+        if not owner.is_dir() or owner.is_symlink() or owner.name.startswith("."):
+            continue
+        if organizations and owner.name not in organizations:
+            continue
+        for repo in sorted(owner.iterdir()):
+            if repo.is_dir() and not repo.is_symlink() and not repo.name.startswith("."):
+                if repo.name not in SKIP:
+                    projects.append((owner.name + "/" + repo.name, repo))
+    return root, projects
+
+
+def local_files(repo):
+    files = []
+    for directory, dirs, names in os.walk(repo, followlinks=False):
+        rel = Path(directory).relative_to(repo)
+        dirs[:] = sorted(d for d in dirs if d not in SKIP and not d.startswith(".")
+                         and not (Path(directory) / d).is_symlink())
+        if len(rel.parts) >= 6:
+            dirs[:] = []
+        files.extend(str(rel / name) for name in names)
+        if len(files) > 20000:
+            raise ValueError("file_discovery_over_budget")
+    return files
+
+
+def extract_profile(project_id, documents, files):
+    profile = {"name": project_id.split("/", 1)[1], "description": "",
+               "languages": sorted({LANGS[Path(p).suffix] for p in files if Path(p).suffix in LANGS}),
+               "dependencies": [], "commands": {}, "facts": []}
+    for doc in documents:
+        path, text = doc["path"], doc["body"]
+        if "/" in path:
+            continue
+        try:
+            data = json.loads(text) if path == "package.json" else (
+                tomllib.loads(text) if path == "pyproject.toml" else None)
+            if data is not None:
+                data = data.get("project", {}) if path.endswith(".toml") else data
+                for field in ("name", "version", "description"):
+                    if isinstance(data.get(field), str):
+                        profile[field] = data[field]
+                        profile["facts"].append({"key": field, "value": data[field],
+                                                 "path": path, "sha256": doc["digest"]})
+                deps = data.get("dependencies", [])
+                if isinstance(deps, (dict, list)):
+                    profile["dependencies"] += [str(d) for d in deps]
+                commands = data.get("scripts", {})
+                if isinstance(commands, dict):
+                    profile["commands"].update(commands)
+            if path.lower() == "readme.md":
+                lines = [x.strip() for x in text.splitlines() if x.strip() and
+                         not x.startswith(("#", "[", "!", "<", "|", "-", "{", "}", '  "', chr(96)))]
+                profile["readme_excerpt"] = "\n".join(lines[:5])[:1200]
+        except (ValueError, TypeError, AttributeError):
+            profile["facts"].append({"key": "parse_error", "path": path})
+    return profile
+
+
+def acquire(item, max_files, max_bytes):
+    project_id, repo = item
+    started = now()
+    head = None
+    gaps = []
+    try:
+        if (repo / ".git").exists():
+            try:
+                head = git(repo, "rev-parse", "--verify", "HEAD", cap=256).decode().strip()
+            except ValueError:
+                gaps.append("head_unavailable_or_unborn")
+            paths = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+            paths = paths.decode("utf-8", "replace").split("\0")
+            source = "git-ls-files"
+        else:
+            paths = local_files(repo)
+            source = "filesystem-depth-6"
+            gaps.append("non_git_directory")
+        paths.extend(p for p in REPORT_PATHS if (repo / p).is_file())
+        tasks, task_gaps = current_tasks(repo)
+        gaps.extend(task_gaps)
+        # Git may list historic summaries too; only the bounded current selection enters.
+        paths = [p for p in paths if not p.startswith("project/")]
+        paths.extend(tasks)
+        paths = sorted({p for p in paths if p and safe_file(repo, p)},
+                       key=lambda p: (2 if p in tasks else IMPORTANT.get(Path(p).name.lower(), 2 if p in REPORT_PATHS else
+                                                    3 if p.endswith(".md") else 5),
+                                      -int(p.split('/')[1].split('-')[1]) if p in tasks else 0,
+                                      len(Path(p).parts), p))
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        return {"id": project_id, "error": type(exc).__name__ + ": acquisition_failed"}
+    docs, total = [], 0
+    skipped = Counter()
+    for rel in paths:
+        if len(docs) >= max_files:
+            skipped["file_limit"] += 1
+            continue
+        file = repo / rel
+        try:
+            size = file.stat().st_size
+            if size > 131072:
+                skipped["oversized_file"] += 1
+                continue
+            if total + size > max_bytes:
+                skipped["byte_limit"] += 1
+                continue
+            if not safe_file(repo, rel):
+                skipped["unsafe_path"] += 1
+                continue
+            with file.open("rb") as stream:
+                raw = stream.read(131073)
+            if len(raw) > 131072 or b"\x00" in raw:
+                skipped["binary_or_growing_file"] += 1
+                continue
+            text = raw.decode("utf-8", "strict")
+        except (OSError, UnicodeError):
+            skipped["unreadable_file"] += 1
+            continue
+        total += len(raw)
+        suffix = file.suffix.lower()
+        kind = "docs" if suffix in {".md", ".rst", ".txt"} else (
+            "code" if suffix in LANGS else "config")
+        if any(x in rel.lower() for x in ("toon", "code2llm_output", "todocs", "environment.")):
+            kind = "analysis"
+        if rel in tasks:
+            kind = "task"
+        docs.append({"path": rel, "body": redact(text), "digest": digest(raw), "kind": kind})
+    profile = extract_profile(project_id, docs, paths)
+    coverage = {"selection": "allowlisted text plus current declared ticket README summaries; no participant logs",
+                "tasks": {"source": "primary-checkout", "statuses": ["IN_PROGRESS", "BLOCKED", "PLAN"],
+                          "candidate_summaries": len(tasks), "terminal_receipts_verified": False},
+                "source": source, "candidate_files": len(paths), "indexed_files": len(docs),
+                "bytes": total, "skipped": dict(skipped), "gaps": gaps,
+                "bounded": True, "live_runtime_verified": False}
+    identity = [(d["path"], d["digest"], d["kind"]) for d in docs]
+    fingerprint = digest(json.dumps([VERSION, head, identity, coverage, profile], sort_keys=True).encode())
+    return {"id": project_id, "path": str(repo), "head": head, "indexed_at": started,
+            "documents": docs, "profile": profile, "coverage": coverage, "fingerprint": fingerprint}
+
+
+def chunks(text, max_lines=50, max_chars=6000):
+    lines = text.splitlines()
+    start, batch, size = 1, [], 0
+    for number, line in enumerate(lines, 1):
+        if batch and (len(batch) >= max_lines or size + len(line) > max_chars):
+            yield start, number - 1, "\n".join(batch)
+            start, batch, size = number, [], 0
+        if len(line) > max_chars:
+            for offset in range(0, len(line), max_chars):
+                yield number, number, line[offset:offset + max_chars]
+            start = number + 1
+        else:
+            batch.append(line)
+            size += len(line) + 1
+    if batch:
+        yield start, len(lines), "\n".join(batch)
+
+
+def index_fleet(db_path, root, organizations=(), max_files=80, max_bytes=524288, workers=4,
+                progress=None):
+    if not 1 <= max_files <= 10000 or not 1024 <= max_bytes <= 100_000_000 or not 1 <= workers <= 16:
+        raise ValueError("Nieprawidłowy limit indeksowania.")
+    start_time, started_at = time.perf_counter(), now()
+    root, projects = discover(root, organizations)
+    summary = {"discovered": len(projects), "indexed": 0, "unchanged": 0, "failed": [],
+               "removed": 0, "documents": 0, "organizations": list(organizations)}
+    db = connect(db_path, write=True)
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            results = executor.map(lambda item: acquire(item, max_files, max_bytes), projects)
+            for result in results:
+                if "error" in result:
+                    summary["failed"].append(result)
+                    with db:
+                        previous = db.execute("SELECT coverage FROM projects WHERE id=? AND root=?",
+                                              (result["id"], str(root))).fetchone()
+                        if previous:
+                            coverage = json.loads(previous["coverage"])
+                            coverage["last_refresh_error"] = result["error"]
+                            db.execute("UPDATE projects SET coverage=? WHERE id=?",
+                                       (json.dumps(coverage), result["id"]))
+                    continue
+                previous = db.execute("SELECT fingerprint,root FROM projects WHERE id=?", (result["id"],)).fetchone()
+                if previous and previous["root"] != str(root):
+                    raise ValueError("Kolizja tożsamości projektu między rootami; użyj osobnej bazy.")
+                with db:
+                    if previous and previous["fingerprint"] == result["fingerprint"]:
+                        db.execute("UPDATE projects SET indexed_at=?,coverage=? WHERE id=?",
+                                   (result["indexed_at"], json.dumps(result["coverage"]), result["id"]))
+                        summary["unchanged"] += 1
+                    else:
+                        db.execute("DELETE FROM projects WHERE id=?", (result["id"],))
+                        db.execute("INSERT INTO projects VALUES(?,?,?,?,?,?,?,?)",
+                                   (result["id"], str(root), result["path"], result["head"],
+                                    result["indexed_at"], json.dumps(result["profile"]),
+                                    json.dumps(result["coverage"]), result["fingerprint"]))
+                        for doc in result["documents"]:
+                            db.executemany("INSERT INTO documents(project,path,kind,digest,start_line,end_line,body) "
+                                           "VALUES(?,?,?,?,?,?,?)",
+                                           ((result["id"], doc["path"], doc["kind"], doc["digest"], lo, hi, body)
+                                            for lo, hi, body in chunks(doc["body"])))
+                        summary["indexed"] += 1
+                if progress:
+                    progress(result["id"], summary["indexed"] + summary["unchanged"])
+        discovered = {p[0] for p in projects}
+        with db:
+            for row in db.execute("SELECT id FROM projects WHERE root=?", (str(root),)).fetchall():
+                if organizations and row["id"].split("/")[0] not in organizations:
+                    continue
+                if row["id"] not in discovered:
+                    db.execute("DELETE FROM projects WHERE id=?", (row["id"],))
+                    summary["removed"] += 1
+            summary["documents"] = db.execute("SELECT count(*) FROM documents").fetchone()[0]
+            summary["elapsed_seconds"] = round(time.perf_counter() - start_time, 3)
+            db.execute("INSERT INTO scans(root,started_at,finished_at,summary) VALUES(?,?,?,?)",
+                       (str(root), started_at, now(), json.dumps(summary)))
+        return summary
+    finally:
+        db.close()

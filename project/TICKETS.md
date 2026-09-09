@@ -1,4 +1,7 @@
 # Tickets
 
-<!-- TICKETS:START -->
-<!-- TICKETS:END -->
+<!-- AUTO:TICKET_INDEX:START -->
+| Ticket ID | Spec | Preprompt | Human input | Agent plans | Agent logs | Changelog |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **ticket-001** | [`README.md`](./ticket-001/README.md) | - | - | - | - | - |
+<!-- AUTO:TICKET_INDEX:END -->

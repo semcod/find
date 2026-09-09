@@ -1,0 +1,151 @@
+"""Search DSL v1 and explicit Polish/English NL normalization."""
+
+import json
+import re
+import shlex
+import unicodedata
+from dataclasses import asdict, dataclass
+
+TOPICS = {
+    "tasks": "IN_PROGRESS BLOCKED PLAN",
+    "overview": "description overview purpose summary architecture",
+    "stack": "dependencies python javascript typescript rust framework stack technology scripts name engines",
+    "install": "install installation instalacja usage quickstart uruchomienie setup",
+    "tests": "test tests pytest unittest testql coverage",
+    "dependencies": "dependencies requires requirements depends",
+    "api": "endpoint route api command cli",
+    "config": "configuration konfiguracja environment settings config",
+    "architecture": "architecture architektura components modules workflow",
+}
+TOPIC_WORDS = {
+    "tasks": ("zadan", "zadani", "ticket", "task"),
+    "overview": ("czym", "sluzy", "robi", "purpose", "about"),
+    "stack": ("technolog", "jezyk", "stack", "framework", "napisan"),
+    "install": ("uruchom", "instal", "start", "run"),
+    "tests": ("test", "testow", "sprawdzic", "coverage"),
+    "dependencies": ("zalezn", "dependenc", "wymaga"),
+    "api": ("api", "endpoint", "komend", "command"),
+    "config": ("konfigur", "ustawien", "config", "environment"),
+    "architecture": ("architektur", "architectur"),
+}
+STOP = set("a an the and or of for to in is are do does how what which where "
+           "w z ze na do od o i oraz czy jak jakie jaki jaka ktore ktory ktora "
+           "projekt projekty projektu projektow ma maja jest sa sie tego tym "
+           "pokaz znajdz powiedz prosze uzywa uzywaja using uses use project projects "
+           "jakiej jakich jakiego czym sluzy opis opisz napisany napisano ten ta to gdzie "
+           "aktualne aktualnych biezace biezacych obecne current active teraz".split())
+
+
+def fold(text):
+    return "".join(c for c in unicodedata.normalize("NFKD", text.lower().replace("ł", "l"))
+                   if not unicodedata.combining(c))
+
+
+@dataclass
+class Query:
+    project: str = "*"
+    org: str = "*"
+    lang: str = ""
+    kind: str = ""
+    topic: str = ""
+    text: str = ""
+    limit: int = 8
+    mode: str = "dsl"
+
+    def to_dict(self):
+        return {"schema": "subactor.search/query/v1", **asdict(self)}
+
+    def dsl(self):
+        pairs = [(k, str(v)) for k, v in asdict(self).items()
+                 if k != "mode" and v not in ("", "*")]
+        return " ".join(k + ":" + shlex.quote(v) for k, v in pairs)
+
+
+def parse_dsl(text):
+    result, seen = Query(), set()
+    for token in shlex.split(text):
+        key, sep, value = token.partition(":")
+        if not sep or key not in {"project", "org", "lang", "kind", "topic", "text", "limit"}:
+            raise ValueError("DSL: użyj project:, org:, lang:, kind:, topic:, text:, limit:.")
+        if key in seen or not value:
+            raise ValueError("DSL: puste lub powtórzone pole: " + key)
+        seen.add(key)
+        if key == "limit":
+            if not value.isdigit() or not 1 <= int(value) <= 50:
+                raise ValueError("DSL: limit musi być w zakresie 1..50.")
+            value = int(value)
+        setattr(result, key, value)
+    if result.kind and result.kind not in {"docs", "config", "code", "analysis", "task"}:
+        raise ValueError("DSL: kind = docs|config|code|analysis|task.")
+    if result.topic and result.topic not in TOPICS:
+        raise ValueError("DSL: nieznany topic.")
+    if result.topic == "tasks" and not result.kind:
+        result.kind = "task"
+    return result
+
+
+def parse_nl(text, project_ids):
+    normalized = fold(text)
+    if re.search(r"\b(nie|bez|not|without|except)\b", normalized):
+        raise ValueError("NL v1 nie interpretuje negacji. Zadaj pytanie o obecne dane lub użyj DSL.")
+    query = Query(mode="nl")
+    explicit = re.findall(r"(?<![\w/])[\w.-]+/[\w.*-]+", text)
+    if explicit:
+        if len(set(explicit)) > 1:
+            raise ValueError("NL v1: jedno repo na pytanie; dla floty użyj org: w DSL.")
+        query.project = explicit[0]
+        normalized = normalized.replace(fold(explicit[0]), " ")
+    else:
+        matches = [p for p in project_ids if re.search(
+            r"(?<![\w-])" + re.escape(fold(p.split("/", 1)[1])) + r"(?![\w-])", normalized)]
+        if len(matches) > 1:
+            raise ValueError("Niejednoznaczny projekt: " + ", ".join(matches[:8]) + ". Podaj owner/repo.")
+        if matches:
+            query.project = matches[0]
+            normalized = normalized.replace(fold(matches[0].split("/", 1)[1]), " ")
+    words = re.findall(r"[\w+#.-]+", normalized)
+    for topic, prefixes in TOPIC_WORDS.items():
+        if any(word.startswith(prefixes) for word in words):
+            query.topic = topic
+            break
+    # A topic is a convenience filter; meaningful terms beyond its trigger are retained.
+    triggers = tuple(p for prefixes in TOPIC_WORDS.values() for p in prefixes)
+    terms = [w for w in words if w not in STOP and not w.startswith(triggers)]
+    if query.topic == "overview" and query.project != "*":
+        terms = []
+    query.text = " ".join(terms[:24])
+    if query.topic == "tasks":
+        query.kind = "task"
+    if not query.topic and not query.text and query.project == "*":
+        raise ValueError("Podaj nazwę projektu albo temat wyszukiwania.")
+    return query
+
+
+def compile_query(text, project_ids, mode="auto"):
+    if not isinstance(text, str) or not text.strip() or len(text) > 2000:
+        raise ValueError("Zapytanie musi mieć 1..2000 znaków.")
+    if mode not in {"auto", "nl", "dsl"}:
+        raise ValueError("mode = auto|nl|dsl")
+    is_dsl = mode == "dsl" or (mode == "auto" and re.match(r"^\s*\w+:", text))
+    return parse_dsl(text) if is_dsl else parse_nl(text, project_ids)
+
+
+SYNONYMS = {
+    "dokumentacje": ["documentation", "docs"], "dokumentacji": ["documentation", "docs"],
+    "generowanie": ["generation", "generator"], "generuje": ["generate", "generator"],
+    "wyszukiwanie": ["search"], "uwierzytelnianie": ["authentication", "auth"],
+    "logowanie": ["login", "authentication"], "baza": ["database"], "bazy": ["database"],
+}
+
+
+def match_expression(query):
+    words = re.findall(r"\w+", query.text, re.UNICODE)[:24]
+    terms = []
+    for word in words:
+        choices = [word] + SYNONYMS.get(fold(word), [])
+        terms.append("(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in choices) + ")")
+    if terms:
+        return " AND ".join(terms)
+    if query.topic:
+        return " OR ".join('"' + word + '"' for word in TOPICS[query.topic].split())
+    return ""
