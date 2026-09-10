@@ -1,0 +1,90 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-003",
+  "summary": "Adopt Doctor python-service profile with explicit private cache configuration and real loopback HTTP smoke test.",
+  "workstream": "integration",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P1",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-003/**",
+    ".governance/manifest.json",
+    "doctor-profile.json",
+    ".env.example",
+    "requirements-test.txt",
+    "Makefile",
+    "tests/diagnostic_service.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "2673ade021aa7a4be1e9087a11e760a2fa8b2a06",
+    "targetBranch": "main",
+    "outcome": "Doctor diagnoses the actual Search HTTP service in an isolated Python environment with explicit temporary cache configuration, full tests and protected publication.",
+    "nonGoals": [
+      "Production service deployment",
+      "Fleet rollout",
+      "Real workspace indexing",
+      "Provider credentials"
+    ],
+    "complexity": "M",
+    "estimatedMinutes": 60,
+    "budgets": {
+      "maxImplementationFiles": 6,
+      "maxAffectedComponents": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Integration owns new diagnostic artifacts. Reuse Search runtime default_db and make_server; require an explicit disposable XDG_CACHE_HOME for the diagnostic-only smoke test. Public wheel hashes prepare pytest in Doctor venv.",
+      "components": [
+        {
+          "name": "diagnostic-profile",
+          "paths": [
+            "doctor-profile.json",
+            ".env.example",
+            "requirements-test.txt",
+            "Makefile",
+            ".governance/manifest.json"
+          ]
+        },
+        {
+          "name": "service-smoke",
+          "paths": [
+            "tests/diagnostic_service.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [
+        "Temporary diagnostic SQLite fixture only"
+      ],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert the profile declaration and test entry point; runtime defaults are unchanged."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "./project/governance-check.sh --actor agent",
+          "python -m pytest -q tests tests/diagnostic_service.py"
+        ],
+        "evidence": "Exact-SHA Doctor CLI pilot with configuration and negative missing-configuration run; canonical cross-repository plan."
+      }
+    ]
+  }
+}
