@@ -103,7 +103,11 @@
           "events/**",
           "error/**",
           "models/**",
-          "proto/**"
+          "proto/**",
+          "doctor-profile.json",
+          ".env.example",
+          "requirements-test.txt",
+          "Makefile"
         ]
       },
       "interfaces": {
