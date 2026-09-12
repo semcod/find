@@ -16,8 +16,8 @@ subactor-search = "subactor_search.__main__:main"
 where = ["src"]
 
 [tool.wellmanifest]
-standard = "0.20.19"
-revision = "3e95fa287dc2991006b95536c3a81326268aa0b8"
+standard = "0.20.25"
+revision = "d54878a105a20d84dd554f205bc177dcacc8730a"
 gate = "project/governance-check.sh"
 
 [tool.pytest.ini_options]
