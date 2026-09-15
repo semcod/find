@@ -1,0 +1,116 @@
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from subactor_search.indexer import index_fleet
+from subactor_search.mcp_server import MAX_MESSAGE_BYTES, run_stdio
+
+
+class McpServerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name) / "fleet"
+        repo = root / "alpha" / "widget"
+        repo.mkdir(parents=True)
+        (repo / "README.md").write_text(
+            "# Widget\n\nA project for MCP search.\n", encoding="utf-8"
+        )
+        self.db = Path(self.temp.name) / "private" / "index.sqlite"
+        index_fleet(self.db, root)
+
+    def call(self, *messages):
+        incoming = b"".join(
+            json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n"
+            for message in messages
+        )
+        output = io.BytesIO()
+        self.assertEqual(run_stdio(self.db, io.BytesIO(incoming), output), 0)
+        return [json.loads(line) for line in output.getvalue().splitlines()]
+
+    def test_initialize_lists_tools_and_calls_return_structured_citations(self):
+        responses = self.call(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2024-11-05"},
+            },
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "search_projects",
+                    "arguments": {"query": "project:alpha/widget text:MCP"},
+                },
+            },
+        )
+        self.assertEqual(responses[0]["result"]["protocolVersion"], "2024-11-05")
+        self.assertEqual(
+            {tool["name"] for tool in responses[1]["result"]["tools"]},
+            {"search_projects", "list_projects", "index_status"},
+        )
+        result = responses[2]["result"]
+        self.assertFalse(result.get("isError", False))
+        self.assertEqual(result["structuredContent"]["status"], "ok")
+        self.assertEqual(result["structuredContent"]["evidence"][0]["project"], "alpha/widget")
+
+    def test_list_and_status_are_read_only_and_batch_responses_are_supported(self):
+        before = self.db.read_bytes()
+        responses = self.call(
+            [
+                {
+                    "jsonrpc": "2.0",
+                    "id": "list",
+                    "method": "tools/call",
+                    "params": {"name": "list_projects", "arguments": {"limit": 1}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": "status",
+                    "method": "tools/call",
+                    "params": {"name": "index_status", "arguments": {}},
+                },
+            ]
+        )
+        self.assertEqual(responses[0]["result"]["structuredContent"]["projects"][0]["id"], "alpha/widget")
+        self.assertEqual(responses[1]["result"]["structuredContent"]["projects"], 1)
+        self.assertEqual(self.db.read_bytes(), before)
+
+    def test_tool_errors_are_structured_and_protocol_errors_are_distinct(self):
+        responses = self.call(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "search_projects", "arguments": {"query": ""}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "missing", "arguments": {}},
+            },
+            {"jsonrpc": "2.0", "id": 3, "method": "unknown"},
+        )
+        self.assertTrue(responses[0]["result"]["isError"])
+        self.assertEqual(responses[0]["result"]["structuredContent"]["error"], "invalid_tool_arguments")
+        self.assertEqual(responses[1]["error"]["code"], -32602)
+        self.assertEqual(responses[2]["error"]["code"], -32601)
+
+    def test_parse_and_message_size_errors_do_not_crash_server(self):
+        output = io.BytesIO()
+        incoming = b"not-json\n" + b"x" * (MAX_MESSAGE_BYTES + 1) + b"\n"
+        self.assertEqual(run_stdio(self.db, io.BytesIO(incoming), output), 0)
+        responses = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(responses[0]["error"]["code"], -32700)
+        self.assertEqual(responses[1]["error"]["message"], "message_too_large")
+
+
+if __name__ == "__main__":
+    unittest.main()
