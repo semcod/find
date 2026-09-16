@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .indexer import index_fleet
+from .mcp_server import run_stdio
 from .search import ask, projects, status
 from .storage import default_db
 
@@ -115,6 +116,7 @@ def main(argv=None):
     bench.add_argument("--rounds", type=int, default=5)
     serve = commands.add_parser("serve")
     serve.add_argument("--port", type=int, default=8766)
+    commands.add_parser("mcp", help="Run the read-only MCP stdio server")
     args = parser.parse_args(argv)
     try:
         if args.command == "index":
@@ -134,6 +136,8 @@ def main(argv=None):
             result = projects(args.db, args.pattern, args.limit)
         elif args.command == "status":
             result = status(args.db)
+        elif args.command == "mcp":
+            return run_stdio(args.db)
         elif args.command == "benchmark":
             result = benchmark(args.db, args.rounds)
         else:

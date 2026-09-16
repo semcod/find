@@ -1,0 +1,219 @@
+"""Small, read-only MCP stdio adapter for the local search index.
+
+The adapter deliberately exposes retrieval only. It never indexes, executes
+project code, writes the SQLite database or treats model output as authority.
+Each JSON-RPC message is one UTF-8 line so the server can be launched directly
+by an MCP host as a child process.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any, BinaryIO
+
+from .search import ask, projects, status
+
+PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2024-11-05")
+SERVER_NAME = "subactor-search"
+SERVER_VERSION = "0.1.0"
+MAX_MESSAGE_BYTES = 1_048_576
+
+TOOLS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "search_projects",
+        "description": (
+            "Search the bounded local project snapshot and return cited, "
+            "extractive evidence. This tool is read-only."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Search DSL or Polish/English natural-language query.",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                },
+                "mode": {"type": "string", "enum": ["auto", "dsl", "nl"]},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "list_projects",
+        "description": "List indexed projects matching a bounded glob pattern.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pattern": {"type": "string", "default": "*", "maxLength": 200},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 10000},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "index_status",
+        "description": "Return private index size and the last bounded refresh summary.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+)
+TOOL_NAMES = frozenset(tool["name"] for tool in TOOLS)
+
+
+def _error_response(request_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+
+
+def _result_response(request_id: Any, result: dict[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+
+def _select_protocol(requested: Any) -> str:
+    if requested in PROTOCOL_VERSIONS:
+        return requested
+    return PROTOCOL_VERSIONS[0]
+
+
+def _require_object(value: Any, code: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(code)
+    return value
+
+
+def _arguments(params: Any, allowed: frozenset[str]) -> dict[str, Any]:
+    params = _require_object(params, "invalid_arguments")
+    unknown = set(params) - allowed
+    if unknown:
+        raise ValueError("unknown_arguments:" + ",".join(sorted(unknown)))
+    return params
+
+
+def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
+    if not isinstance(name, str) or name not in TOOL_NAMES:
+        raise LookupError("tool_not_found")
+
+    if name == "search_projects":
+        args = _arguments(arguments, frozenset({"query", "mode"}))
+        query = args.get("query")
+        if not isinstance(query, str) or not query.strip() or len(query) > 2000:
+            raise ValueError("query_must_be_1_to_2000_characters")
+        mode = args.get("mode", "auto")
+        if mode not in {"auto", "dsl", "nl"}:
+            raise ValueError("mode_must_be_auto_dsl_or_nl")
+        return ask(db_path, query, mode)
+
+    if name == "list_projects":
+        args = _arguments(arguments, frozenset({"pattern", "limit"}))
+        pattern = args.get("pattern", "*")
+        if not isinstance(pattern, str) or not pattern or len(pattern) > 200:
+            raise ValueError("pattern_must_be_1_to_200_characters")
+        limit = args.get("limit", 100)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10000:
+            raise ValueError("limit_must_be_1_to_10000")
+        return {"projects": projects(db_path, pattern, limit)}
+
+    _arguments(arguments, frozenset())
+    return status(db_path)
+
+
+def _tool_response(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
+    try:
+        payload = _call_tool(name, arguments, db_path)
+    except LookupError:
+        raise
+    except ValueError as exc:
+        payload = {"error": "invalid_tool_arguments", "message": str(exc)}
+        return {
+            "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+            "structuredContent": payload,
+            "isError": True,
+        }
+    except Exception:
+        payload = {"error": "search_unavailable"}
+        return {
+            "content": [{"type": "text", "text": json.dumps(payload)}],
+            "structuredContent": payload,
+            "isError": True,
+        }
+    return {
+        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+        "structuredContent": payload,
+    }
+
+
+def handle_message(message: Any, db_path: Path) -> dict[str, Any] | None:
+    """Handle one decoded JSON-RPC message; return None for notifications."""
+    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+        return _error_response(None, -32600, "invalid_request")
+    method = message.get("method")
+    request_id = message.get("id")
+    if not isinstance(method, str):
+        return _error_response(request_id, -32600, "method_required")
+    if "id" not in message:
+        return None
+
+    params = message.get("params", {})
+    if method == "initialize":
+        try:
+            params = _require_object(params, "invalid_initialize_params")
+        except ValueError as exc:
+            return _error_response(request_id, -32602, str(exc))
+        return _result_response(
+            request_id,
+            {
+                "protocolVersion": _select_protocol(params.get("protocolVersion")),
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                "instructions": "Read-only cited search over the local indexed project snapshot.",
+            },
+        )
+    if method == "ping":
+        return _result_response(request_id, {})
+    if method == "tools/list":
+        return _result_response(request_id, {"tools": list(TOOLS)})
+    if method == "tools/call":
+        try:
+            params = _require_object(params, "invalid_tool_call_params")
+            result = _tool_response(params.get("name"), params.get("arguments", {}), db_path)
+        except LookupError as exc:
+            return _error_response(request_id, -32602, str(exc))
+        except ValueError as exc:
+            return _error_response(request_id, -32602, str(exc))
+        return _result_response(request_id, result)
+    return _error_response(request_id, -32601, "method_not_found")
+
+
+def _write_message(output: BinaryIO, message: dict[str, Any]) -> None:
+    encoded = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    output.write(encoded + b"\n")
+    output.flush()
+
+
+def run_stdio(
+    db_path: Path,
+    input_stream: BinaryIO | None = None,
+    output_stream: BinaryIO | None = None,
+) -> int:
+    """Run the newline-delimited MCP stdio transport until stdin closes."""
+    input_stream = sys.stdin.buffer if input_stream is None else input_stream
+    output_stream = sys.stdout.buffer if output_stream is None else output_stream
+    for raw_line in input_stream:
+        if len(raw_line) > MAX_MESSAGE_BYTES:
+            _write_message(output_stream, _error_response(None, -32600, "message_too_large"))
+            continue
+        try:
+            message = json.loads(raw_line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            _write_message(output_stream, _error_response(None, -32700, "parse_error"))
+            continue
+        messages = message if isinstance(message, list) else [message]
+        if not messages:
+            messages = [None]
+        for item in messages:
+            response = handle_message(item, Path(db_path))
+            if response is not None:
+                _write_message(output_stream, response)
+    return 0
