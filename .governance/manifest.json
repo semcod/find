@@ -15,24 +15,12 @@
   "coordination": {
     "integration": {
       "requiredForPaths": [
-        ".governance/manifest.base.json",
-        ".governance/manifest.json",
-        ".governance/manifest.lock.json",
-        ".governance/package-manifest.json",
-        ".governance/required-checks.json",
-        ".governance/ticket-allocation.json",
-        ".subactor/manifest.json",
-        "AGENTS.md",
-        "package.json",
-        "pyproject.toml",
-        "go.mod",
-        "Cargo.toml",
-        "pom.xml",
         "operations/**",
         "events/**",
         "error/**",
         "models/**",
-        "proto/**"
+        "proto/**",
+        "doctor-profile.json"
       ],
       "workstream": "integration"
     },
@@ -52,9 +40,17 @@
       },
       "governance": {
         "ownedPaths": [
+          ".aider.conf.yml",
+          ".cursor/rules/**",
+          ".githooks/**",
+          ".github/copilot-instructions.md",
+          ".github/workflows/new-project-governance.yml",
+          ".gitignore",
           ".governance/**",
           ".subactor/**",
           "AGENTS.md",
+          "CLAUDE.md",
+          "GEMINI.md",
           "README.md",
           "TODO.md",
           "CHANGELOG.md",
@@ -63,7 +59,11 @@
           "project.sh",
           "project.bat",
           "project/**",
-          "scripts/runtime.sh"
+          "scripts/runtime.sh",
+          "scripts/install-agent-hosts.sh",
+          "wellmanifest_governance.py",
+          "worktree-guard.yaml",
+          "pyproject.toml"
         ]
       },
       "infrastructure": {
@@ -77,27 +77,7 @@
       },
       "integration": {
         "ownedPaths": [
-          "src/**",
-          "tests/**",
-          ".gitignore",
-          ".governance/docs.json",
-          ".subactor/.gitignore",
-          "README.md",
-          "CHANGELOG.md",
-          ".governance/manifest.base.json",
-          ".governance/manifest.json",
-          ".governance/manifest.lock.json",
-          ".governance/package-manifest.json",
-          ".governance/required-checks.json",
-          ".governance/ticket-allocation.json",
-          ".subactor/manifest.json",
-          "AGENTS.md",
           "VERSION",
-          "package.json",
-          "pyproject.toml",
-          "go.mod",
-          "Cargo.toml",
-          "pom.xml",
           "docs/**",
           "operations/**",
           "events/**",
@@ -105,7 +85,6 @@
           "models/**",
           "proto/**",
           "doctor-profile.json",
-          ".env.example",
           "requirements-test.txt",
           "Makefile"
         ]
@@ -217,7 +196,7 @@
   "stacks": [],
   "standard": {
     "id": "wellmanifest/new-project",
-    "version": "0.20.25"
+    "version": "0.20.32"
   },
   "ticket": {
     "activeStatuses": [
