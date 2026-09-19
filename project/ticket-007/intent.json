@@ -1,0 +1,111 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-007",
+  "summary": "Adopt wellmanifest/new-project 0.20.32",
+  "workstream": "governance",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-007/**",
+    "project/TICKETS.md",
+    ".governance/**",
+    "pyproject.toml",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    ".aider.conf.yml",
+    ".cursor/rules/**",
+    ".github/copilot-instructions.md",
+    "scripts/install-agent-hosts.sh",
+    "project/new-ticket.sh"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md",
+    ".env"
+  ],
+  "stacks": [
+    "python"
+  ],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "51de4e9c07ff90c80309ff91664181e767a6fd09",
+    "targetBranch": "main",
+    "standardAdoption": {
+      "sourceRepository": "wellmanifest/new-project",
+      "fromRevision": "d54878a105a20d84dd554f205bc177dcacc8730a",
+      "toRevision": "b6ba9c21a65a6a5648ecf904b64c3b75295e136f"
+    },
+    "outcome": "This repository runs the verified wellmanifest/new-project 0.20.32 standard with synchronized packaging pin, harmonized coordination workstreams, and snapshot migration governance tooling.",
+    "nonGoals": [
+      "No source or public interface change in search service.",
+      "No release and no registry publish."
+    ],
+    "complexity": "L",
+    "estimatedMinutes": 60,
+    "budgets": {
+      "maxImplementationFiles": 15,
+      "maxAffectedComponents": 5,
+      "maxPublicInterfaceChanges": 3,
+      "maxRuntimeDependencies": 3
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Adopt standard 0.20.32 using create_adoption_lock.py --upgrade, update pyproject.toml [tool.wellmanifest] pin to 0.20.32 and revision b6ba9c21, harmonize coordination workstream ownership, and verify zero drift across all test suites and governance gates.",
+      "components": [
+        {
+          "name": "governance-instance",
+          "paths": [
+            ".governance/**",
+            "project/ticket-007/**",
+            "project/TICKETS.md"
+          ]
+        },
+        {
+          "name": "packaging-pin",
+          "paths": [
+            "pyproject.toml"
+          ]
+        },
+        {
+          "name": "managed-guidance",
+          "paths": [
+            "AGENTS.md",
+            "CLAUDE.md",
+            "GEMINI.md",
+            ".aider.conf.yml",
+            ".cursor/rules/**",
+            ".github/copilot-instructions.md",
+            "scripts/install-agent-hosts.sh",
+            "project/new-ticket.sh"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert commit to restore 0.20.25 governance files and packaging pin."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "python3 scripts/create_adoption_lock.py --target-root . --source-revision b6ba9c21a65a6a5648ecf904b64c3b75295e136f --upgrade",
+          "./project/governance-check.sh --base 51de4e9c07ff90c80309ff91664181e767a6fd09 --head HEAD",
+          "uv run --with pytest pytest -q"
+        ],
+        "evidence": "Pending exact-head publication."
+      }
+    ]
+  }
+}
