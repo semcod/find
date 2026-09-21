@@ -1,5 +1,5 @@
 {
-  "repository": "subactor/search",
+  "repository": "semcod/search",
   "requiredChecks": [
     {
       "name": "governance / remote lifecycle",
