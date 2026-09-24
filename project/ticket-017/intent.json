@@ -1,0 +1,75 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-017",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: publish canonical evidence of retrieval fixes, real runtime deployment, Planfile and Reflex reconciliation and CI diagnostics.",
+  "workstream": "integration",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P2",
+    "origin": "regression"
+  },
+  "allowedPaths": [
+    "project/ticket-017/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "docs/README.md",
+    "docs/analysis/acceptance.md"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "e86ebee6d2d2d1c55226e723ae5af1c7831af763",
+    "targetBranch": "main",
+    "outcome": "Versioned canonical Search acceptance report with verified repair and deployment evidence, remaining acquisition gaps and reproducible three intent examples; protected publication.",
+    "nonGoals": [
+      "No implementation changes",
+      "No claim that all source repositories have valid Git metadata"
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 30,
+    "budgets": {
+      "maxImplementationFiles": 4,
+      "maxAffectedComponents": 1,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Update the existing Search-owned report and docs index with immutable source and delivery evidence.",
+      "components": [
+        {
+          "name": "acceptance-report",
+          "paths": [
+            "docs/analysis/acceptance.md",
+            "docs/README.md"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert documentation commit."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "./project/governance-check.sh",
+          "git diff --check"
+        ],
+        "evidence": "Managed governance and protected Docs 0.6 gate; observed GitHub merges, installed runtime hashes, actual API examples and scan receipt."
+      }
+    ]
+  }
+}

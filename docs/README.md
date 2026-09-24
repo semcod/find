@@ -1,3 +1,3 @@
 # Dokumentacja
 
-- [Implementacja, kontrakt DSL, testy bieżących zadań i pomiary](analysis/acceptance.md) — wersja 5, ticket-015; wyszukiwanie intencji, trzy przykłady, adaptery i audyt synchronizacji Planfile i błąd importu zamknięć.
+- [Implementacja, kontrakty, testy i pomiary Search](analysis/acceptance.md) — wersja 6, ticket-016/017/018; przyspieszenie FTS, wdrożone API intencji, trzy próby HTTP oraz naprawy Planfile, Reflex i diagnostyki CI.
