@@ -8,6 +8,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 from subactor_search.__main__ import benchmark, make_server
 from subactor_search.indexer import chunks, index_fleet
@@ -125,6 +126,7 @@ class SearchTests(unittest.TestCase):
         record = projects(self.db, "alpha/widget")[0]
         self.assertIsNone(record["head"])
         self.assertIn("head_unavailable_or_unborn", record["coverage"]["gaps"])
+        self.assertEqual(record["coverage"]["checkout"]["kind"], "primary")
 
     def test_project_scope_never_falls_back_to_another_repo(self):
         result = ask(self.db, "project:alpha/widget text:zebraqueue")
@@ -201,6 +203,111 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(len(projects(self.db)), 2)
         self.assertEqual(ask(self.db, "text:IGNORED_MARKER")["status"], "no_evidence")
         self.assertEqual(ask(self.db, "text:WORKTREE_MARKER")["status"], "no_evidence")
+
+    def test_git_repository_names_are_not_content_exclusions(self):
+        for name in ["logs", "worktrees", "vendor", ".github"]:
+            repo = self.root / "alpha" / name
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            (repo / "README.md").write_text("RESERVED_NAME_PROJECT\n")
+            (repo / "logs").mkdir()
+            (repo / "logs/private.md").write_text("GENERATED_LOG_MARKER\n")
+        for name in ["logs", "worktrees", ".github", ".cache"]:
+            repo = self.root / "beta" / name
+            repo.mkdir()
+            (repo / "README.md").write_text("NON_PROJECT_MARKER\n")
+        (self.root / "alpha" / "linked-logs").symlink_to(
+            self.root / "alpha" / "logs", target_is_directory=True)
+        result = self.refresh()
+        self.assertFalse(result["failed"])
+        ids = {p["id"] for p in projects(self.db)}
+        self.assertEqual(ids, {"alpha/widget", "beta/other", "alpha/logs",
+                               "alpha/worktrees", "alpha/vendor", "alpha/.github"})
+        self.assertEqual(len(ask(self.db, "text:RESERVED_NAME_PROJECT")["evidence"]), 4)
+        self.assertEqual(ask(self.db, "text:GENERATED_LOG_MARKER")["status"], "no_evidence")
+        self.assertEqual(ask(self.db, "text:NON_PROJECT_MARKER")["status"], "no_evidence")
+
+    def test_checkout_provenance_distinguishes_real_linked_worktree(self):
+        self.write("project/ticket-001/README.md", "- **Status**: IN_PROGRESS\nCHECKOUT_TASK\n")
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=Test",
+                        "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"], check=True)
+        linked = self.root / "beta" / "widget-copy"
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "--detach",
+                        str(linked), "HEAD"], check=True, capture_output=True)
+        self.refresh()
+        records = {p["id"]: p for p in projects(self.db)}
+        primary = records["alpha/widget"]["coverage"]
+        copy = records["beta/widget-copy"]["coverage"]
+        self.assertEqual(primary["checkout"]["kind"], "primary")
+        self.assertEqual(copy["checkout"]["kind"], "linked-worktree")
+        self.assertEqual(primary["checkout"]["git_common_dir"], copy["checkout"]["git_common_dir"])
+        self.assertEqual(copy["tasks"]["source"], "linked-worktree")
+        self.assertEqual(records["beta/other"]["coverage"]["checkout"]["kind"], "filesystem")
+        self.assertEqual(records["beta/other"]["coverage"]["tasks"]["source"], "filesystem")
+        self.assertEqual(ask(self.db, "project:beta/widget-copy topic:tasks")["status"], "ok")
+        self.assertEqual(status(self.db)["coverage"]["checkout_kinds"],
+                         {"primary": 1, "linked-worktree": 1, "filesystem": 1, "unknown": 0})
+
+    def test_scope_refresh_does_not_claim_whole_index_is_fresh(self):
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE projects SET indexed_at='2000-01-01T00:00:00+00:00' "
+                       "WHERE id='beta/other'")
+        self.refresh(organizations=["alpha"], max_files=1)
+        result = status(self.db)
+        self.assertEqual(result["last_scan"]["organizations"], ["alpha"])
+        self.assertEqual(result["last_scan_root"], str(self.root))
+        self.assertEqual(result["coverage"]["scope"], "all_indexed_projects")
+        self.assertEqual(result["coverage"]["fresh"], 1)
+        self.assertEqual(result["coverage"]["stale"], 1)
+        self.assertEqual(result["coverage"]["with_skipped_files"], 1)
+        self.assertEqual(result["coverage"]["with_gaps"], 2)
+        self.assertEqual(result["coverage"]["currency"], "indexed_snapshot_not_live_readback")
+
+    def test_failed_refresh_preserves_evidence_and_counts_stale_until_recovery(self):
+        marker = self.repo / ".git"
+        marker.write_text("gitdir: missing-git-directory\n")
+        result = self.refresh(organizations=["alpha"])
+        self.assertEqual(len(result["failed"]), 1)
+        record = projects(self.db, "alpha/widget")[0]
+        self.assertTrue(record["stale"])
+        self.assertEqual(ask(self.db, "project:alpha/widget text:render_markdown")["status"], "ok")
+        self.assertEqual(status(self.db)["coverage"]["refresh_errors"], 1)
+        self.assertEqual(status(self.db)["coverage"]["stale"], 1)
+        marker.unlink()
+        self.refresh(organizations=["alpha"])
+        self.assertEqual(status(self.db)["coverage"]["refresh_errors"], 0)
+        self.assertFalse(projects(self.db, "alpha/widget")[0]["stale"])
+
+    def test_legacy_index_metadata_is_reported_as_unknown_checkout(self):
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE projects SET coverage='{}' WHERE id='alpha/widget'")
+        before = self.db.read_bytes()
+        result = status(self.db)
+        self.assertEqual(result["coverage"]["checkout_kinds"]["unknown"], 1)
+        self.assertEqual(result["coverage"]["fresh"] + result["coverage"]["stale"], 2)
+        self.assertEqual(self.db.read_bytes(), before)
+
+    def test_unavailable_checkout_metadata_does_not_discard_source_evidence(self):
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        with patch("subactor_search.indexer.checkout_provenance", side_effect=ValueError):
+            self.assertFalse(self.refresh()["failed"])
+        record = projects(self.db, "alpha/widget")[0]
+        self.assertEqual(record["coverage"]["checkout"]["kind"], "unknown")
+        self.assertIn("checkout_provenance_unavailable", record["coverage"]["gaps"])
+        self.assertEqual(ask(self.db, "project:alpha/widget text:render_markdown")["status"], "ok")
+
+    def test_empty_index_has_zero_coverage(self):
+        empty = Path(self.temp.name) / "empty-fleet"
+        empty.mkdir()
+        target = Path(self.temp.name) / "empty.sqlite"
+        index_fleet(target, empty)
+        result = status(target)
+        self.assertEqual(result["projects"], 0)
+        self.assertEqual(result["coverage"]["fresh"], 0)
+        self.assertEqual(result["coverage"]["stale"], 0)
+        self.assertFalse(any(result["coverage"]["checkout_kinds"].values()))
 
     def test_stale_snapshot_and_limits_are_visible(self):
         self.refresh(max_files=1)

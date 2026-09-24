@@ -1,0 +1,97 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-010",
+  "summary": "Fix repository discovery and expose index coverage after Monag audit",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-010/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/indexer.py",
+    "src/subactor_search/search.py",
+    "tests/test_search.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "575fd6bf12b78e177d5ac7f17906f4ec388e1cae",
+    "targetBranch": "main",
+    "outcome": "Discover Git repositories named like excluded content directories; expose checkout provenance and fleet freshness through existing CLI/HTTP/MCP results.",
+    "nonGoals": [
+      "No automatic alias deletion, worktree repair, runtime restarts or deployment.",
+      "No changes to shared README or pre-existing uv.lock."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 60,
+    "budgets": {
+      "maxImplementationFiles": 3,
+      "maxAffectedComponents": 2,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Separate repository discovery from content exclusions; add backward-compatible coverage metadata without a DB migration.",
+      "components": [
+        {
+          "name": "index-acquisition",
+          "paths": [
+            "src/subactor_search/indexer.py"
+          ]
+        },
+        {
+          "name": "read-only-status",
+          "paths": [
+            "src/subactor_search/search.py",
+            "tests/test_search.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [
+        "Add checkout provenance and fleet coverage fields to existing responses."
+      ],
+      "dataChanges": [
+        {
+          "kind": "component-local-state",
+          "component": "index-acquisition",
+          "description": "Optional provenance in rebuildable local coverage JSON; no DB schema, authority, responsibility or cross-component data migration."
+        }
+      ],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert bounded source change and reindex selected organization; preserve old database and checkout data."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "PYTHONPATH=src:. python3 -m pytest -q"
+        ],
+        "evidence": "Regression tests for discovery, real linked Git worktree provenance and index freshness."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "./project/governance-check.sh",
+          "git diff --check"
+        ],
+        "evidence": "Governance and whitespace reports."
+      }
+    ]
+  }
+}
