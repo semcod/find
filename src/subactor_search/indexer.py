@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .storage import connect
 
-VERSION = "indexer/v2"
+VERSION = "indexer/v3"
 SKIP = {".git", ".worktrees", "worktrees", "node_modules", "vendor", "venv", ".venv",
         "__pycache__", "dist", "build", "target", "project", ".subactor", ".governance",
         ".idea", ".cache", "backups", "logs", "coverage"}
@@ -124,10 +124,29 @@ def discover(root, organizations=()):
         if organizations and owner.name not in organizations:
             continue
         for repo in sorted(owner.iterdir()):
-            if repo.is_dir() and not repo.is_symlink() and not repo.name.startswith("."):
-                if repo.name not in SKIP:
-                    projects.append((owner.name + "/" + repo.name, repo))
+            if not repo.is_dir() or repo.is_symlink():
+                continue
+            git_marker = repo / ".git"
+            declares_git = git_marker.is_dir() or git_marker.is_file()
+            if repo.name.startswith(".") and not (repo.name == ".github" and declares_git):
+                continue
+            # Content exclusions are not repository names: logs/worktrees may
+            # themselves be Git projects. Acquisition still verifies the marker.
+            if repo.name in SKIP and not declares_git:
+                continue
+            projects.append((owner.name + "/" + repo.name, repo))
     return root, projects
+
+
+def checkout_provenance(repo):
+    """Observe Git's shared metadata; do not infer remote identity or runtime ownership."""
+    paths = git(repo, "rev-parse", "--path-format=absolute", "--git-dir",
+                "--git-common-dir", cap=16384).decode("utf-8").splitlines()
+    if len(paths) != 2 or not all(Path(p).is_absolute() for p in paths):
+        raise ValueError("checkout_provenance_unavailable")
+    git_dir, common_dir = (Path(p).resolve() for p in paths)
+    return {"kind": "primary" if git_dir == common_dir else "linked-worktree",
+            "git_common_dir": str(common_dir)}
 
 
 def local_files(repo):
@@ -182,6 +201,7 @@ def acquire(item, max_files, max_bytes):
     started = now()
     head = None
     gaps = []
+    checkout = {"kind": "filesystem"}
     try:
         if (repo / ".git").exists():
             try:
@@ -191,6 +211,11 @@ def acquire(item, max_files, max_bytes):
             paths = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
             paths = paths.decode("utf-8", "replace").split("\0")
             source = "git-ls-files"
+            try:
+                checkout = checkout_provenance(repo)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                checkout = {"kind": "unknown"}
+                gaps.append("checkout_provenance_unavailable")
         else:
             paths = local_files(repo)
             source = "filesystem-depth-6"
@@ -246,7 +271,9 @@ def acquire(item, max_files, max_bytes):
         docs.append({"path": rel, "body": redact(text), "digest": digest(raw), "kind": kind})
     profile = extract_profile(project_id, docs, paths)
     coverage = {"selection": "allowlisted text plus current declared ticket README summaries; no participant logs",
-                "tasks": {"source": "primary-checkout", "statuses": ["IN_PROGRESS", "BLOCKED", "PLAN"],
+                "checkout": checkout,
+                "tasks": {"source": "primary-checkout" if checkout["kind"] == "primary" else checkout["kind"],
+                          "statuses": ["IN_PROGRESS", "BLOCKED", "PLAN"],
                           "candidate_summaries": len(tasks), "terminal_receipts_verified": False},
                 "source": source, "candidate_files": len(paths), "indexed_files": len(docs),
                 "bytes": total, "skipped": dict(skipped), "gaps": gaps,

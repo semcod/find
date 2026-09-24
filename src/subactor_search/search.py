@@ -10,13 +10,18 @@ from .query import compile_query, match_expression
 from .storage import connect
 
 
+def snapshot_freshness(indexed_at, coverage, observed_at):
+    age = (observed_at - datetime.fromisoformat(indexed_at)).total_seconds()
+    return age, age > 86400 or bool(coverage.get("last_refresh_error"))
+
+
 def project_record(row):
     data = dict(row)
     data["profile"] = json.loads(data["profile"])
     data["coverage"] = json.loads(data["coverage"])
-    age = (datetime.now(timezone.utc) - datetime.fromisoformat(data["indexed_at"])).total_seconds()
+    age, stale = snapshot_freshness(data["indexed_at"], data["coverage"], datetime.now(timezone.utc))
     data["age_seconds"] = round(age, 1)
-    data["stale"] = age > 86400 or bool(data["coverage"].get("last_refresh_error"))
+    data["stale"] = stale
     data["currency"] = "indexed_snapshot_not_live_readback"
     return data
 
@@ -112,12 +117,30 @@ def ask(db_path, text, mode="auto", timeout=12):
 
 
 def status(db_path):
+    """Report the entire stored index separately from the last scan's bounded scope."""
     db = connect(db_path)
     try:
-        scan = db.execute("SELECT summary,finished_at FROM scans ORDER BY id DESC LIMIT 1").fetchone()
+        # Keep counters and scan metadata on one snapshot during concurrent indexing.
+        db.execute("BEGIN")
+        scan = db.execute("SELECT root,summary,finished_at FROM scans ORDER BY id DESC LIMIT 1").fetchone()
+        observed_at = datetime.now(timezone.utc)
+        coverage = {"scope": "all_indexed_projects", "currency": "indexed_snapshot_not_live_readback",
+                    "fresh": 0, "stale": 0, "refresh_errors": 0,
+                    "with_skipped_files": 0, "with_gaps": 0,
+                    "checkout_kinds": {"primary": 0, "linked-worktree": 0, "filesystem": 0, "unknown": 0}}
+        for row in db.execute("SELECT indexed_at,coverage FROM projects"):
+            record = json.loads(row["coverage"])
+            _, stale = snapshot_freshness(row["indexed_at"], record, observed_at)
+            coverage["stale" if stale else "fresh"] += 1
+            coverage["refresh_errors"] += bool(record.get("last_refresh_error"))
+            coverage["with_skipped_files"] += any(record.get("skipped", {}).values())
+            coverage["with_gaps"] += bool(record.get("gaps"))
+            kind = record.get("checkout", {}).get("kind", "unknown")
+            coverage["checkout_kinds"][kind if kind in coverage["checkout_kinds"] else "unknown"] += 1
         return {"projects": db.execute("SELECT count(*) FROM projects").fetchone()[0],
                 "chunks": db.execute("SELECT count(*) FROM documents").fetchone()[0],
                 "last_scan": json.loads(scan["summary"]) if scan else None,
-                "last_scan_at": scan["finished_at"] if scan else None}
+                "last_scan_at": scan["finished_at"] if scan else None,
+                "last_scan_root": scan["root"] if scan else None, "coverage": coverage}
     finally:
         db.close()
