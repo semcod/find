@@ -9,6 +9,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from .intent_index import index_intents
+from .intent_query import intent_schema
+from .intent_search import search_intents
 from .indexer import index_fleet
 from .mcp_server import run_stdio
 from .search import ask, projects, status
@@ -40,6 +43,10 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                     result = status(db_path)
                 elif url.path == "/search":
                     result = ask(db_path, get("q"), get("mode", "auto"))
+                elif url.path == "/intent":
+                    result = search_intents(db_path, get("q"), get("mode", "auto"))
+                elif url.path == "/intent/schema":
+                    result = intent_schema()
                 elif url.path == "/projects":
                     result = projects(db_path, get("pattern", "*"), int(get("limit", "100")))
                 else:
@@ -108,6 +115,15 @@ def main(argv=None):
     search.add_argument("query")
     search.add_argument("--mode", choices=["auto", "dsl", "nl"], default="auto")
     search.add_argument("--json", action="store_true")
+    intent_index = commands.add_parser("index-intents", help="Refresh bounded capability projections")
+    intent_index.add_argument("--root", type=Path, default=Path.home() / "github")
+    intent_index.add_argument("--org", action="append", default=[])
+    intent_index.add_argument("--workers", type=int, default=4)
+    intent = commands.add_parser("intent", help="Retrieve declared capabilities using PL/EN NL or typed DSL")
+    intent.add_argument("query")
+    intent.add_argument("--mode", choices=["auto", "dsl", "nl"], default="auto")
+    intent.add_argument("--json", action="store_true")
+    commands.add_parser("intent-schema", help="Show supported concepts, filters and interpretation limits")
     listing = commands.add_parser("projects", help="Machine-readable project map")
     listing.add_argument("--pattern", default="*")
     listing.add_argument("--limit", type=int, default=10000)
@@ -132,6 +148,19 @@ def main(argv=None):
                 print(f'\nDSL: {result["dsl"]}\nCzas: {result["elapsed_ms"]} ms')
                 print("Źródło: snapshot indeksu; aktualność i pokrycie dostępne z --json.")
                 return 0
+        elif args.command == "index-intents":
+            result = index_intents(args.db, args.root, args.org, args.workers)
+        elif args.command == "intent-schema":
+            result = intent_schema()
+        elif args.command == "intent":
+            result = search_intents(args.db, args.query, args.mode)
+            if not args.json:
+                print(f'DSL: {result["dsl"]}\nCzas: {result["elapsed_ms"]} ms')
+                for hit in result["results"]:
+                    ev = hit["match"]["evidence"]
+                    print(f'{hit["project"]}: {hit["match"]["description"]}\n  {ev["uri"]} sha256:{ev["sha256"]}')
+                print("Snapshot deklaracji i raportów; działanie projektu nie zostało zweryfikowane.")
+                return 0
         elif args.command == "projects":
             result = projects(args.db, args.pattern, args.limit)
         elif args.command == "status":
@@ -152,7 +181,7 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False, indent=2))
         if args.command == "benchmark" and not result["within_budget"]:
             return 1
-        if args.command == "index" and result["failed"]:
+        if args.command in {"index", "index-intents"} and result["failed"]:
             return 1
         return 0
     except (ValueError, OSError) as exc:

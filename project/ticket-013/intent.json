@@ -1,0 +1,112 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-013",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: implement evidence-backed intent search reusing ecosystem artifacts; demonstrate three queries and verify Planfile GitHub issue synchronization.",
+  "workstream": "application",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P1",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-013/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/**",
+    "tests/**"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "d47ea43c23151a0f41e017db3ccdca51409c8279",
+    "targetBranch": "main",
+    "outcome": "Working intent search through CLI HTTP and MCP with typed capability evidence and three reproducible real-repository examples.",
+    "nonGoals": [
+      "New repository or duplicated search infrastructure",
+      "Executing code from indexed repositories",
+      "Automatic changes from Reflex hypotheses"
+    ],
+    "complexity": "L",
+    "estimatedMinutes": 110,
+    "budgets": {
+      "maxImplementationFiles": 15,
+      "maxAffectedComponents": 4,
+      "maxPublicInterfaceChanges": 3,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Extend existing Search with bounded capability projections and indexed concept retrieval. Reuse existing acquisition redaction citation and interface infrastructure; consume existing wellmanifest DSL, Intract, code2schema and Reflex contracts without importing target code.",
+      "components": [
+        {
+          "name": "intent-index",
+          "paths": [
+            "src/subactor_search/intent*.py"
+          ]
+        },
+        {
+          "name": "interfaces",
+          "paths": [
+            "src/subactor_search/__main__.py",
+            "src/subactor_search/mcp_server.py"
+          ]
+        },
+        {
+          "name": "acceptance",
+          "paths": [
+            "tests/**"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [
+        "CLI intent commands",
+        "HTTP intent search endpoint",
+        "MCP intent search tool"
+      ],
+      "dataChanges": [
+        {
+          "kind": "component-local-state",
+          "component": "intent-index",
+          "description": "Private rebuildable optional SQLite capability cache; no existing data migration or ownership transfer."
+        }
+      ],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert code commit; recreate optional intent index. Existing text-search data and interfaces remain compatible."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "PYTHONPATH=src:. python3 -m pytest -q"
+        ],
+        "evidence": "Fixture tests for concept matching filters malformed inputs provenance incremental refresh and CLI HTTP MCP parity."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "./project/governance-check.sh",
+          "git diff --check"
+        ],
+        "evidence": "Gate and whitespace reports."
+      },
+      {
+        "criterion": "AC-03",
+        "commands": [
+          "PYTHONPATH=src python3 tests/intent_acceptance.py --root ~/github"
+        ],
+        "evidence": "Three real repository searches with citation verification and timing."
+      }
+    ]
+  }
+}

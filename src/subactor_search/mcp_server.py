@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from .search import ask, projects, status
+from .intent_search import search_intents
+from .intent_query import intent_schema
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2024-11-05")
 SERVER_NAME = "subactor-search"
@@ -60,6 +62,11 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
 )
+TOOLS += (
+    {**TOOLS[0], "name": "search_intents", "description": "Find typed declared capabilities with source hashes; PL/EN controlled vocabulary or capability DSL. Read-only."},
+    {"name": "intent_schema", "description": "Supported intent capabilities, filters and interpretation limits.",
+     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
+)
 TOOL_NAMES = frozenset(tool["name"] for tool in TOOLS)
 
 
@@ -95,7 +102,7 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
     if not isinstance(name, str) or name not in TOOL_NAMES:
         raise LookupError("tool_not_found")
 
-    if name == "search_projects":
+    if name in {"search_projects", "search_intents"}:
         args = _arguments(arguments, frozenset({"query", "mode"}))
         query = args.get("query")
         if not isinstance(query, str) or not query.strip() or len(query) > 2000:
@@ -103,7 +110,7 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
         mode = args.get("mode", "auto")
         if mode not in {"auto", "dsl", "nl"}:
             raise ValueError("mode_must_be_auto_dsl_or_nl")
-        return ask(db_path, query, mode)
+        return (search_intents if name == "search_intents" else ask)(db_path, query, mode)
 
     if name == "list_projects":
         args = _arguments(arguments, frozenset({"pattern", "limit"}))
@@ -116,7 +123,7 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
         return {"projects": projects(db_path, pattern, limit)}
 
     _arguments(arguments, frozenset())
-    return status(db_path)
+    return intent_schema() if name == "intent_schema" else status(db_path)
 
 
 def _tool_response(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:

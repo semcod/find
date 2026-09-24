@@ -1,0 +1,160 @@
+import hashlib
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.request import urlopen
+from urllib.parse import urlencode
+from contextlib import redirect_stdout
+from io import StringIO
+
+from subactor_search.__main__ import main, make_server
+from subactor_search.intent_index import index_intents
+from subactor_search.intent_query import compile_intent
+from subactor_search.intent_search import search_intents
+from subactor_search.mcp_server import handle_message
+from subactor_search.storage import connect
+
+
+class IntentTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / 'fleet'
+        self.repo = self.root / 'any-owner' / 'opaque-name'
+        self.repo.mkdir(parents=True)
+        self.db = Path(self.temp.name) / 'index.sqlite'
+        self.manifest = {'schema': 'wellmanifest.dsl/manifest/v1', 'id': 'opaque',
+                         'purpose': 'Compile natural language into executable processes',
+                         'domain': 'nlp-to-dsl', 'semantics': {'effectModel': 'controlled-effects'}}
+        self.write('dsl-manifest.json', self.manifest)
+        index_intents(self.db, self.root)
+
+    def write(self, name, value):
+        (self.repo / name).write_text(json.dumps(value) if not isinstance(value, str) else value)
+
+    def test_paraphrase_and_evidence(self):
+        hit = search_intents(self.db, 'Przetwarzanie opisu na DSL')['results'][0]
+        self.assertEqual(hit['project'], 'any-owner/opaque-name')
+        ev = hit['match']['evidence']
+        self.assertEqual(ev['sha256'], hashlib.sha256((self.repo / ev['path']).read_bytes()).hexdigest())
+        self.assertEqual(ev['selector'], '/purpose')
+        self.assertFalse(hit['match']['verified_runtime'])
+        self.assertEqual(hit['match']['inputs'], [])
+        self.assertEqual(hit['match']['inferred_inputs'], ['natural-language'])
+
+    def test_incremental_skips_adapter_and_redacts_metadata(self):
+        with patch('subactor_search.intent_index.adapt', side_effect=AssertionError('unchanged projection reparsed')):
+            self.assertEqual(index_intents(self.db, self.root)['unchanged'], 1)
+        self.manifest['documentation'] = {'commands': ['ghp_' + 'x' * 30]}
+        self.write('dsl-manifest.json', self.manifest)
+        index_intents(self.db, self.root)
+        hit = search_intents(self.db, 'capability:nl-to-dsl')['results'][0]
+        self.assertEqual(hit['match']['commands'], ['[REDACTED]'])
+
+    def test_filters_and_same_record_conjunction(self):
+        for suffix in ('project:missing/*', 'org:missing', 'effect:none', 'input:source-code',
+                       'output:findings'):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(search_intents(self.db, 'capability:nl-to-dsl ' + suffix)['results'], [])
+        self.assertEqual(len(search_intents(self.db, 'capability:nl-to-dsl input:natural-language effect:controlled-effects')['results']), 1)
+        self.write('README.md', 'Detect recurring failure patterns and propose improvements.')
+        index_intents(self.db, self.root)
+        self.assertEqual(search_intents(self.db, 'capability:nl-to-dsl,failure-analysis')['results'], [])
+
+    def test_query_validation(self):
+        for query in ('capability:', 'capability:x limit:0', 'capability:x surprise:y',
+                      'capability:x capability:y', 'wykrywaj błędy bez sieci',
+                      'napraw wszystko', 'DSL', 'capability:x project:../bad!'):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                compile_intent(query)
+        query = compile_intent('Projekty do przetwarzania opisu na DSL')
+        self.assertEqual(query.project, '*')
+        self.assertEqual(compile_intent(query.dsl()).capabilities, query.capabilities)
+
+    def test_incremental_and_scoped_deletion(self):
+        self.assertEqual(index_intents(self.db, self.root)['unchanged'], 1)
+        other = self.root / 'other' / 'keep'
+        other.mkdir(parents=True)
+        (other / 'README.md').write_text('Detect recurring failure patterns.')
+        index_intents(self.db, self.root)
+        self.manifest['purpose'] = 'Compare DSL manifests for compatibility'
+        self.write('dsl-manifest.json', self.manifest)
+        self.assertEqual(index_intents(self.db, self.root, ['any-owner'])['indexed'], 1)
+        self.assertEqual(search_intents(self.db, 'capability:nl-to-dsl')['results'], [])
+        self.assertEqual(len(search_intents(self.db, 'capability:failure-analysis')['results']), 1)
+        (self.repo / 'dsl-manifest.json').unlink()
+        self.repo.rmdir()
+        self.assertEqual(index_intents(self.db, self.root, ['any-owner'])['removed'], 1)
+        self.assertEqual(len(search_intents(self.db, 'capability:failure-analysis')['results']), 1)
+
+    def test_error_retains_and_recovers_snapshot(self):
+        with patch('subactor_search.intent_index.acquire_intents', return_value={'id':'any-owner/opaque-name','error':'unreadable'}):
+            self.assertEqual(len(index_intents(self.db, self.root)['failed']), 1)
+        self.assertIn('last_refresh_error', search_intents(self.db, 'capability:nl-to-dsl')['results'][0]['coverage'])
+        index_intents(self.db, self.root)
+        self.assertNotIn('last_refresh_error', search_intents(self.db, 'capability:nl-to-dsl')['results'][0]['coverage'])
+
+    def test_malformed_symlink_and_false_mention(self):
+        self.write('dsl-manifest.json', '{broken')
+        self.write('README.md', 'A tool integrating NL, DSL and Python.\n\n```\nCompile natural language to DSL.\n```')
+        self.write('intract-scan.json', {'unexpected':'shape'})
+        outside = Path(self.temp.name) / 'external.json'
+        outside.write_text(json.dumps(self.manifest))
+        (self.repo / 'schema.json').symlink_to(outside)
+        index_intents(self.db, self.root)
+        self.assertEqual(search_intents(self.db, 'capability:nl-to-dsl')['results'], [])
+        db = connect(self.db)
+        try:
+            coverage = json.loads(db.execute('SELECT coverage FROM intent_projects').fetchone()[0])
+        finally:
+            db.close()
+        self.assertIn('dsl-manifest.json:invalid_json', coverage['gaps'])
+        self.assertIn('schema.json:unsafe_path', coverage['gaps'])
+
+    def test_analyzer_contracts_and_reflex_advisory(self):
+        self.write('intract-scan.json', [{'file':'src/auth.py','line':3,'scope':'function','intent':'validate.permission'}])
+        self.write('project_schema.json', {'system':{'type':'code2schema'},'modules':[{'path':'src/read.py','functions':[
+            {'name':'read','role':'query','side_effects':['filesystem'],'docstring':'Read records'}]}]})
+        self.write('reflex-report.json', {'schema':'reflex.analysis/v1','events':[
+            {'repository':'any-owner/opaque-name','head_sha':'old','outcome':'failure','failure_code':'X'}]})
+        index_intents(self.db, self.root)
+        contract = search_intents(self.db, 'capability:validate.permission')['results'][0]
+        self.assertEqual(contract['match']['inputs'], [])
+        self.assertFalse(contract['match']['target']['source_verified'])
+        self.assertFalse(contract['quality'][0]['head_matches'])
+        self.assertEqual(contract['quality'][0]['authority'], 'advisory_only')
+        analyzed = search_intents(self.db, 'capability:cqrs.query effect:filesystem')['results'][0]
+        self.assertEqual(analyzed['match']['basis'], 'analyzer_report')
+
+    def test_no_read_side_creation_or_root_collision(self):
+        missing = Path(self.temp.name) / 'missing.sqlite'
+        with self.assertRaises(ValueError):
+            search_intents(missing, 'capability:nl-to-dsl')
+        self.assertFalse(missing.exists())
+        root2 = Path(self.temp.name) / 'other-root'
+        (root2 / 'any-owner' / 'opaque-name').mkdir(parents=True)
+        with self.assertRaises(ValueError):
+            index_intents(self.db, root2)
+
+    def test_cli_http_mcp_parity(self):
+        query = 'capability:nl-to-dsl'
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(['--db', str(self.db), 'intent', query, '--json']), 0)
+        cli = json.loads(output.getvalue())
+        server = make_server(self.db, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urlopen(f'http://127.0.0.1:{server.server_port}/intent?' + urlencode({'q':query})) as response:
+                http = json.load(response)
+        finally:
+            server.shutdown(); server.server_close(); thread.join()
+        response = handle_message({'jsonrpc':'2.0','id':1,'method':'tools/call',
+                                   'params':{'name':'search_intents','arguments':{'query':query}}}, self.db)
+        mcp = response['result']['structuredContent']
+        self.assertEqual(cli['results'], http['results'])
+        self.assertEqual(cli['results'], mcp['results'])
