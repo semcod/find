@@ -20,7 +20,8 @@
     "https://www.sqlite.org/fts5.html",
     "repo://semcod/search/a06e6a6b14fba0e3be085e985e4107728b521939/tests/intent_acceptance.py",
     "https://github.com/semcod/search/pull/18"
-  ]
+  ],
+  "scope": "repository"
 }
 ---
 
