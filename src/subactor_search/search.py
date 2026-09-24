@@ -76,7 +76,7 @@ def ask(db_path, text, mode="auto", timeout=12):
             manifest_fts = 'path:(^"package.json" OR ^"pyproject.toml" OR ^"Cargo.toml" OR ^"go.mod")'
             tiers = [("1", "", "")]
             if query.topic == "tasks":
-                tiers = [("1", 'path:^"project/ticket"',
+                tiers = [("1", 'path:^"project/ticket"' if query.kind == "task" else "",
                           "CAST(substr(d.path,16) AS INTEGER) DESC,d.start_line,")]
             elif query.topic:
                 root_tiers = [(readme, 'path:^"README.md"', ""), (roots, manifest_fts, "")]

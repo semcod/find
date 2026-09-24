@@ -86,6 +86,18 @@ class SearchTests(unittest.TestCase):
         self.refresh()
         self.assertEqual(ask(self.db, 'project:alpha/widget topic:tasks')['status'], 'no_evidence')
 
+    def test_task_topic_respects_explicit_non_task_kind(self):
+        self.write("README.md", "# Workflow\nIN_PROGRESS PLAN BLOCKED\n")
+        self.write("src/workflow.py", "# IN_PROGRESS PLAN BLOCKED\n")
+        self.refresh()
+        for kind, path in [("docs", "README.md"), ("code", "src/workflow.py")]:
+            with self.subTest(kind=kind):
+                result = ask(self.db, f"project:alpha/widget topic:tasks kind:{kind}")
+                self.assertEqual([e["path"] for e in result["evidence"]], [path])
+                self.assertEqual(result["evidence"][0]["sha256"],
+                                 hashlib.sha256((self.repo / path).read_bytes()).hexdigest())
+        self.assertEqual(ask(self.db, "project:alpha/widget topic:tasks")["status"], "no_evidence")
+
     def test_task_symlinks_cannot_escape_and_limits_remain_visible(self):
         outside = Path(self.temp.name) / 'private-ticket'
         outside.mkdir()

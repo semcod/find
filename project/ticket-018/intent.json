@@ -1,0 +1,79 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-018",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: repair confirmed task topic explicit kind regression during final Search acceptance.",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P2",
+    "origin": "regression"
+  },
+  "allowedPaths": [
+    "project/ticket-018/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/search.py",
+    "tests/test_search.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "e86ebee6d2d2d1c55226e723ae5af1c7831af763",
+    "targetBranch": "main",
+    "outcome": "Preserve explicit kind overrides for task topic queries; protect default task filtering and citation contract. Publish and deploy before final report.",
+    "nonGoals": [
+      "No new query syntax or index format"
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 10,
+    "budgets": {
+      "maxImplementationFiles": 4,
+      "maxAffectedComponents": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Apply the task path prefilter only to task-kind queries. Explicit docs/code filters retain original full-text semantics.",
+      "components": [
+        {
+          "name": "retrieval",
+          "paths": [
+            "src/subactor_search/search.py"
+          ]
+        },
+        {
+          "name": "regression",
+          "paths": [
+            "tests/test_search.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert corrective commit."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "PYTHONPATH=src:. python3 -m pytest -q",
+          "./project/governance-check.sh"
+        ],
+        "evidence": "Default tasks and explicit docs/code override regressions; protected CI and actual deployed HTTP reproduction."
+      }
+    ]
+  }
+}
