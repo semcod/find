@@ -1,0 +1,86 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-012",
+  "summary": "Adopt protected Docs 0.6 managed-copy verification",
+  "workstream": "governance",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "regression"
+  },
+  "allowedPaths": [
+    "project/ticket-012/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    ".governance/docs.json"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "0fad494604a0f75c1d7a6f538ddad39b1321c706",
+    "targetBranch": "main",
+    "outcome": "Adopt published Docs 0.6 so protected CI verifies standard-owned documentation separately from authored Search documents",
+    "nonGoals": [
+      "No candidate-controlled policy, fabricated approval, unrelated profile removal or shared queue loss."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 30,
+    "budgets": {
+      "maxImplementationFiles": 1,
+      "maxAffectedComponents": 1,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Adopt the immutable published Docs 0.6 policy using its documented target-owned JSON contract. The independently deployed OneDev gate supplies authenticated managed-copy hashes.",
+      "components": [
+        {
+          "name": "documentation-adoption",
+          "paths": [
+            ".governance/docs.json"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Restore previous immutable runtime selectors and revert the bounded canonical profile."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "PYTHONPATH=src:. python3 -m pytest -q"
+        ],
+        "evidence": "Regression and full suite results."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "./project/governance-check.sh",
+          "git diff --check"
+        ],
+        "evidence": "Managed conformance and whitespace checks."
+      },
+      {
+        "criterion": "AC-03",
+        "commands": [
+          "protected publication preflight and isolated Search canary"
+        ],
+        "evidence": "Published source and observed deployment bindings."
+      }
+    ]
+  }
+}
