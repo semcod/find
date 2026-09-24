@@ -36,6 +36,15 @@ STOP = set("a an the and or of for to in is are do does how what which where "
            "aktualne aktualnych biezace biezacych obecne current active teraz".split())
 
 
+# Ordinary query vocabulary must not turn into an implicit repository scope.
+# These names remain addressable through owner/repository or project: DSL.
+GENERIC_ALIASES = STOP | set(TOPICS) | {
+    "dsl", "nl", "nlp", "llm", "api", "cli", "mcp", "http", "json", "yaml",
+    "python", "javascript", "typescript", "rust", "sql", "sqlite", "code",
+    "docs", "documentation", "search", "test", "tests", "data", "schema",
+}
+
+
 def fold(text):
     return "".join(c for c in unicodedata.normalize("NFKD", text.lower().replace("ł", "l"))
                    if not unicodedata.combining(c))
@@ -96,7 +105,8 @@ def parse_nl(text, project_ids):
         query.project = explicit[0]
         normalized = normalized.replace(fold(explicit[0]), " ")
     else:
-        matches = [p for p in project_ids if re.search(
+        matches = [p for p in project_ids
+                   if fold(p.split("/", 1)[1]) not in GENERIC_ALIASES and re.search(
             r"(?<![\w-])" + re.escape(fold(p.split("/", 1)[1])) + r"(?![\w-])", normalized)]
         if len(matches) > 1:
             raise ValueError("Niejednoznaczny projekt: " + ", ".join(matches[:8]) + ". Podaj owner/repo.")

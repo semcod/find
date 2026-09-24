@@ -1,0 +1,90 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-016",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: continue fixing and merging audited Search issues14/15; preserve typed intent search.",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "regression"
+  },
+  "allowedPaths": [
+    "project/ticket-016/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/indexer.py",
+    "src/subactor_search/query.py",
+    "src/subactor_search/search.py",
+    "tests/**"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "5f417ce1ecc18b2e135c6080529c5d09d46de65a",
+    "targetBranch": "main",
+    "outcome": "Legacy NL treats generic vocabulary as search terms and scoped full-text retrieval avoids global snippet/score work; refresh stale fleet data and report genuine acquisition gaps. Publish via protected OneDev and Validator.",
+    "nonGoals": [
+      "No change to target repository source",
+      "No model runtime or new runtime dependency"
+    ],
+    "complexity": "M",
+    "estimatedMinutes": 60,
+    "budgets": {
+      "maxImplementationFiles": 9,
+      "maxAffectedComponents": 3,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Preserve retrieval ordering and evidence contract; filter FTS by resolved project scope and defer excerpts until top rows are selected.",
+      "components": [
+        {
+          "name": "retrieval",
+          "paths": [
+            "src/subactor_search/query.py",
+            "src/subactor_search/search.py"
+          ]
+        },
+        {
+          "name": "acquisition",
+          "paths": [
+            "src/subactor_search/indexer.py"
+          ]
+        },
+        {
+          "name": "regression",
+          "paths": [
+            "tests/**"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert code commit; private cache remains compatible."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "PYTHONPATH=src:. python3 -m pytest -q",
+          "./project/governance-check.sh",
+          "git diff --check"
+        ],
+        "evidence": "Regression for generic names, exact scope, ranking, citation and bounded retrieval; real fleet before/after timings."
+      }
+    ]
+  }
+}

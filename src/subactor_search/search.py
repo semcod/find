@@ -43,6 +43,7 @@ def ask(db_path, text, mode="auto", timeout=12):
     db = connect(db_path)
     db.set_progress_handler(lambda: int(time.perf_counter() > deadline), 1000)
     try:
+        db.execute("BEGIN")  # Ranking, excerpts and metadata share one read snapshot.
         ids = [r[0] for r in db.execute("SELECT id FROM projects")]
         query = compile_query(text, ids, mode)
         constraints, params = ["p.id GLOB ?", "p.id GLOB ?"], [query.project, query.org + "/*"]
@@ -58,22 +59,68 @@ def ask(db_path, text, mode="auto", timeout=12):
             docs_where += " AND d.kind=?"
             docs_params.append(query.kind)
         if expression:
-            # For a topic question, authoritative root manifests/README precede
-            # implementation files that happen to discuss installation or tests.
-            authority = ""
+            # Resolve a bounded scope in FTS, with SQL as the identity authority.
+            candidate_expression = expression
+            scoped = None
+            if query.project != "*" or query.org != "*" or query.lang:
+                scoped = db.execute("SELECT p.id FROM projects p WHERE " + where + " LIMIT 129", params).fetchall()
+                if 0 < len(scoped) <= 128:
+                    scope = " OR ".join('"' + r[0].replace('"', '""') + '"' for r in scoped)
+                    candidate_expression = "(" + expression + ") AND project:(" + scope + ")"
+            # Query authority tiers separately, stopping once the result is full.
+            # Root-path FTS phrases are only prefilters: SQL rejects nested paths
+            # and tokenizer collisions. Scores use the ORIGINAL expression, so
+            # neither scope nor tier tokens change BM25 or tie ordering.
+            roots = "d.path IN ('package.json','pyproject.toml','Cargo.toml','go.mod')"
+            readme = "lower(d.path)='readme.md'"
+            manifest_fts = 'path:(^"package.json" OR ^"pyproject.toml" OR ^"Cargo.toml" OR ^"go.mod")'
+            tiers = [("1", "", "")]
             if query.topic == "tasks":
-                authority = "CAST(substr(d.path,16) AS INTEGER) DESC,d.start_line,"
+                tiers = [("1", 'path:^"project/ticket"',
+                          "CAST(substr(d.path,16) AS INTEGER) DESC,d.start_line,")]
             elif query.topic:
-                authority = ("CASE WHEN d.path IN ('package.json','pyproject.toml','Cargo.toml','go.mod') "
-                             "THEN " + ("0" if query.topic in {"stack", "dependencies", "config"} else "2") +
-                             " WHEN lower(d.path)='readme.md' THEN 1 "
-                             "WHEN d.kind='docs' THEN 3 ELSE 4 END,")
-            sql = ("SELECT d.*,p.path AS project_path,p.head,p.indexed_at,"
-                   "snippet(search_fts,0,'','',' … ',48) AS excerpt,bm25(search_fts,1,2,2) AS score "
-                   "FROM search_fts JOIN documents d ON d.id=search_fts.rowid "
-                   "JOIN projects p ON p.id=d.project WHERE search_fts MATCH ? AND " +
-                   docs_where + " ORDER BY " + authority + "score,d.project,d.path,d.start_line LIMIT ?")
-            rows = db.execute(sql, [expression] + docs_params + [query.limit]).fetchall()
+                root_tiers = [(readme, 'path:^"README.md"', ""), (roots, manifest_fts, "")]
+                if query.topic in {"stack", "dependencies", "config"}:
+                    root_tiers.reverse()
+                rest = "NOT (" + roots + ") AND NOT (" + readme + ")"
+                tiers = root_tiers + [(rest + " AND d.kind='docs'", "", ""),
+                                      (rest + " AND d.kind!='docs'", "", "")]
+            if query.topic and query.topic != "tasks" and scoped is not None and len(scoped) <= 4:
+                # A tiny project slice already bounds document reads. Rank once
+                # instead of recomputing global term statistics for each tier.
+                authority = ("CASE WHEN " + roots + " THEN " +
+                             ("0" if query.topic in {"stack", "dependencies", "config"} else "2") +
+                             " WHEN " + readme + " THEN 1 WHEN d.kind='docs' THEN 3 ELSE 4 END,")
+                tiers = [("1", "", authority)]
+            ranked = []
+            for predicate, path_expression, authority in tiers:
+                if scoped == [] or len(ranked) == query.limit:
+                    break
+                candidates = candidate_expression
+                if path_expression:
+                    candidates = "(" + candidates + ") AND " + path_expression
+                # Materialize only IDs and scores. Joining wide document rows
+                # while scoring every match caused fleet topic timeouts.
+                sql = ("WITH scores AS MATERIALIZED (SELECT rowid AS id,"
+                       "bm25(search_fts,1,2,2) AS score FROM search_fts WHERE search_fts MATCH ?) "
+                       "SELECT d.id,s.score FROM search_fts "
+                       "JOIN documents d ON d.id=search_fts.rowid "
+                       "JOIN scores s ON s.id=d.id JOIN projects p ON p.id=d.project "
+                       "WHERE search_fts MATCH ? AND " + docs_where + " AND " + predicate +
+                       " ORDER BY " + authority + "s.score,d.project,d.path,d.start_line LIMIT ?")
+                ranked.extend(db.execute(sql, [expression, candidates] + docs_params +
+                                         [query.limit - len(ranked)]).fetchall())
+            rows = []
+            if ranked:
+                row_ids = [r["id"] for r in ranked]
+                sql = ("SELECT d.*,p.path AS project_path,p.head,p.indexed_at,"
+                       "snippet(search_fts,0,'','',' … ',48) AS excerpt "
+                       "FROM search_fts JOIN documents d ON d.id=search_fts.rowid "
+                       "JOIN projects p ON p.id=d.project WHERE search_fts MATCH ? AND search_fts.rowid IN (" +
+                       ",".join("?" for _ in row_ids) + ")")
+                by_id = {r["id"]: r for r in db.execute(sql, [expression] + row_ids)}
+                rows = [by_id[i] for i in row_ids]
+
         else:
             sql = ("SELECT d.*,p.path AS project_path,p.head,p.indexed_at,substr(d.body,1,1200) AS excerpt,"
                    "0 AS score FROM documents d JOIN projects p ON p.id=d.project WHERE " +

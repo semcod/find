@@ -145,6 +145,82 @@ class SearchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "negacji"):
             compile_query("Które projekty nie mają testów?", ids)
 
+    def test_generic_repo_names_do_not_hijack_nl_scope(self):
+        ids = ["a/dsl", "b/dsl", "a/projekty", "a/search", "a/python", "a/widget"]
+        for text in ["Które projekty obsługują DSL?", "python search", "Jakie projekty mają testy?"]:
+            with self.subTest(text=text):
+                self.assertEqual(compile_query(text, ids).project, "*")
+        self.assertEqual(compile_query("Które projekty obsługują DSL?", ids).text, "obsluguja dsl")
+        self.assertEqual(compile_query("Jak uruchomić widget?", ids).project, "a/widget")
+        self.assertEqual(compile_query("Jak uruchomić a/dsl?", ids).project, "a/dsl")
+        self.assertEqual(compile_query("project:a/search", ids).project, "a/search")
+
+    def test_tiered_ranking_matches_original_global_order(self):
+        # Include all authority tiers, nested README, case differences, BM25
+        # ties, multiple chunks and an ID which collides under FTS tokenization.
+        for path, text in {
+            "README.md": "tests dependencies python\n" * 65,
+            "pyproject.toml": '[project]\nname="tests"\ndependencies=["python"]\n',
+            "docs/README.md": "tests tests dependencies python\n",
+            "README.md.extra.md": "tests dependencies python\n",
+            "docs/usage.md": "tests dependencies python\n",
+            "src/tests.py": "# tests dependencies python\n",
+        }.items():
+            self.write(path, text)
+        for name in ["widget-copy", "widget_copy"]:
+            repo = self.root / "alpha" / name
+            repo.mkdir()
+            (repo / "Readme.md").write_text("tests dependencies python\n")
+        self.refresh()
+        from subactor_search.query import match_expression
+        from subactor_search.storage import connect
+        for scope in ["*", "alpha/*", "alpha/widget", "alpha/widget-copy"]:
+            for topic in ["tests", "dependencies"]:
+                for limit in [1, 5, 50]:
+                    with self.subTest(scope=scope, topic=topic, limit=limit):
+                        query = parse_dsl(f"project:{scope} topic:{topic} limit:{limit}")
+                        manifest_rank = 0 if topic == "dependencies" else 2
+                        db = connect(self.db)
+                        try:
+                            original = db.execute(
+                                "SELECT d.project,d.path,d.start_line FROM search_fts "
+                                "JOIN documents d ON d.id=search_fts.rowid "
+                                "WHERE search_fts MATCH ? AND d.project GLOB ? "
+                                "ORDER BY CASE WHEN d.path IN ('package.json','pyproject.toml','Cargo.toml','go.mod') "
+                                f"THEN {manifest_rank} WHEN lower(d.path)='readme.md' THEN 1 "
+                                "WHEN d.kind='docs' THEN 3 ELSE 4 END,bm25(search_fts,1,2,2),"
+                                "d.project,d.path,d.start_line LIMIT ?",
+                                [match_expression(query), scope, limit]).fetchall()
+                        finally:
+                            db.close()
+                        result = ask(self.db, query.dsl())
+                        self.assertEqual([(e["project"], e["path"], e["line_start"])
+                                          for e in result["evidence"]], [tuple(r) for r in original])
+
+    def test_ranking_and_excerpts_share_snapshot_during_refresh(self):
+        from subactor_search.storage import connect
+        old_digest = hashlib.sha256((self.repo / "README.md").read_bytes()).hexdigest()
+        refreshed = []
+
+        def traced_connect(path):
+            db = connect(path)
+
+            def trace(sql):
+                if "snippet(search_fts" in sql and not refreshed:
+                    refreshed.append(True)
+                    self.write("README.md", "# Updated\nA replacement installation guide.\n")
+                    self.refresh()
+
+            db.set_trace_callback(trace)
+            return db
+
+        with patch("subactor_search.search.connect", traced_connect):
+            result = ask(self.db, "project:alpha/widget topic:install")
+        self.assertTrue(refreshed)
+        self.assertEqual(result["evidence"][0]["sha256"], old_digest)
+        self.assertIn("pip install widget", result["evidence"][0]["excerpt"])
+        self.assertNotEqual(ask(self.db, "project:alpha/widget topic:install")["evidence"][0]["sha256"], old_digest)
+
     def test_dsl_validation_and_round_trip(self):
         for text in ["project:a project:b", "limit:0", "kind:invalid", "limit:100000",
                      "unknown:value", "text:", 'text:"unclosed']:
@@ -186,7 +262,7 @@ class SearchTests(unittest.TestCase):
         self.write(".nlp2dsl/registry/environment.json", '{"service":"ENV_REPORT_MARKER"}')
         self.refresh()
         for word in ["TOP_SECRET_DONT_INDEX", "SECRET_FILE_MARKER", "SYMLINK_LEAK_MARKER",
-                     "ghp_123456789012345678901234"]:
+                     fixture_value]:
             self.assertEqual(ask(self.db, "text:" + word)["status"], "no_evidence", word)
         self.assertEqual(ask(self.db, "text:ENV_REPORT_MARKER")["status"], "ok")
         self.assertEqual(self.db.stat().st_mode & 0o777, 0o600)
@@ -270,6 +346,7 @@ class SearchTests(unittest.TestCase):
         marker.write_text("gitdir: missing-git-directory\n")
         result = self.refresh(organizations=["alpha"])
         self.assertEqual(len(result["failed"]), 1)
+        self.assertEqual(result["failed"][0]["error"], "ValueError: git_metadata_unavailable")
         record = projects(self.db, "alpha/widget")[0]
         self.assertTrue(record["stale"])
         self.assertEqual(ask(self.db, "project:alpha/widget text:render_markdown")["status"], "ok")
