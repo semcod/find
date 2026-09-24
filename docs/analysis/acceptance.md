@@ -3,24 +3,24 @@
   "schema": "wellmanifest.docs/document/v1",
   "id": "acceptance",
   "kind": "analysis",
-  "version": 2,
-  "title": "Subactor Search: implementacja, bieżące zadania i odbiór",
+  "version": 3,
+  "title": "Semcod Search: implementacja, bieżące zadania i odbiór",
   "status": "implemented",
-  "owner": "subactor/search",
+  "owner": "semcod/search",
   "created": "2026-09-09",
-  "updated": "2026-09-09",
+  "updated": "2026-09-24",
   "review_after": "2026-10-09",
-  "source_revision": "3dcd061571a8cb78d2c98e8fcab7da2f32b9d5ac",
-  "affected_repositories": ["subactor/search"],
+  "source_revision": "f0ac11a63dd60967a3aa8494f1eae493fbf0e9b3",
+  "affected_repositories": ["semcod/search"],
   "evidence": [
-    "repo://subactor/search/3dcd061571a8cb78d2c98e8fcab7da2f32b9d5ac/subactor_search",
-    "repo://subactor/search/3f8db992455df41a037948f14b77c641924f6810/test_search.py",
+    "repo://semcod/search/3dcd061571a8cb78d2c98e8fcab7da2f32b9d5ac/subactor_search",
+    "repo://semcod/search/3f8db992455df41a037948f14b77c641924f6810/test_search.py",
     "https://www.sqlite.org/fts5.html"
   ]
 }
 ---
 
-# Subactor Search: implementacja i odbiór lokalny
+# Semcod Search: implementacja i odbiór lokalny
 
 <!-- docs:section question -->
 ## Pytanie
@@ -31,11 +31,13 @@ przez DSL i język naturalny, zachowując źródła oraz widoczne granice wiedzy
 <!-- docs:section scope -->
 ## Zakres
 
-Właścicielem indeksu i interfejsów jest subactor/search. Repozytoria źródłowe
+Właścicielem indeksu i interfejsów jest semcod/search. Repozytoria źródłowe
 pozostają właścicielami kodu i deklaracji. Indeks SQLite jest pochodną,
 odtwarzalną pamięcią podręczną. Obejmuje bezpośrednie katalogi owner/project
-we wskazanym root, także katalogi bez Git. Dowiązania i zagnieżdżone worktrees
-są pomijane. Nie jest to audyt wdrożeń ani potwierdzenie dostępności usług.
+we wskazanym root, także katalogi bez Git. Dowiązania są pomijane. Checkout Git rozpoznany w skanowanym katalogu
+zachowuje w coverage informację, czy jest głównym checkoutem czy linked worktree.
+Nazwy repozytoriów logs, vendor i worktrees nie wykluczają ich z odkrywania;
+reguły pomijania treści pozostają niezależne. Nie jest to audyt wdrożeń ani potwierdzenie dostępności usług.
 
 <!-- docs:section method -->
 ## Metoda
@@ -66,8 +68,10 @@ snapshot z błędem aktualizacji. Zapytanie ma limit SQL 12 sekund i maksymalnie
 <!-- docs:section evidence -->
 ## Dowody
 
-source_revision wskazuje niezmienne poddrzewo src, osiągalne z commita
-implementacji także po klonowaniu. Nie jest to SHA commita publikacji.
+source_revision wskazuje scalony commit aktualnej implementacji. Historyczny
+pomiar poniżej zachowuje własny identyfikator poddrzewa src. Aktualizacja
+[PR #10](https://github.com/semcod/search/pull/10) przeszła 34 testy i 7 subtestów;
+status indeksu pokazuje świeżość, błędy odświeżania i rodzaje checkoutów.
 Dokładny kod można odczytać przez:
 
     git show 3dcd061571a8cb78d2c98e8fcab7da2f32b9d5ac:subactor_search/search.py
@@ -176,12 +180,12 @@ Governance zaktualizowano do opublikowanego new-project 0.20.19, SHA
 3e95fa287dc2991006b95536c3a81326268aa0b8, w osobnym tickecie 002
 (commit 9b6376f010629233d045959eb14ca69aa8f9c947). Usuwa to blokadę
 starego hooka i odziedziczone findingi kopii LOCAL_CI_PUBLICATION.md.
-Utworzono prywatne repozytorium https://github.com/subactor/search;
+Utworzono prywatne repozytorium https://github.com/semcod/search;
 pierwsza referencja main zawiera zweryfikowaną adopcję. Implementacja Search
 jest dostarczana osobnym PR z gałęzi ticket/001-local-project-search.
 
 W sprawdzonych lokalnych konfiguracjach OneDev/Validator nie ma profilu
-subactor/search. Testy poniżej są lokalną walidacją; nie stanowią niezależnego
+semcod/search. Testy poniżej są lokalną walidacją; nie stanowią niezależnego
 zatwierdzenia PR, protected merge ani wdrożenia produkcyjnego.
 
 ### Odbiór w kontekście zadań — 2026-09-09

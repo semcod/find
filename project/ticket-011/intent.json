@@ -1,0 +1,88 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-011",
+  "summary": "Align Search acceptance documentation with canonical repository",
+  "workstream": "integration",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "regression"
+  },
+  "allowedPaths": [
+    "project/ticket-011/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "docs/README.md",
+    "docs/analysis/acceptance.md"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "f0ac11a63dd60967a3aa8494f1eae493fbf0e9b3",
+    "targetBranch": "main",
+    "outcome": "Canonical Search ownership and accurate current discovery documentation; remove the real DOCS_OWNER failure",
+    "nonGoals": [
+      "No candidate-controlled policy, fabricated approval, unrelated profile removal or shared queue loss."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 25,
+    "budgets": {
+      "maxImplementationFiles": 2,
+      "maxAffectedComponents": 1,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Correct target-owned authored documentation after repository transfer; retain historical evidence.",
+      "components": [
+        {
+          "name": "search-documentation",
+          "paths": [
+            "docs/analysis/acceptance.md",
+            "docs/README.md"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Restore previous immutable runtime selectors and revert the bounded canonical profile."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "PYTHONPATH=src:. python3 -m pytest -q"
+        ],
+        "evidence": "Regression and full suite results."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "./project/governance-check.sh",
+          "git diff --check"
+        ],
+        "evidence": "Managed conformance and whitespace checks."
+      },
+      {
+        "criterion": "AC-03",
+        "commands": [
+          "protected publication preflight and isolated Search canary"
+        ],
+        "evidence": "Published source and observed deployment bindings."
+      }
+    ]
+  }
+}
