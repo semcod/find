@@ -3,14 +3,14 @@
   "schema": "wellmanifest.docs/document/v1",
   "id": "acceptance",
   "kind": "analysis",
-  "version": 5,
+  "version": 6,
   "title": "Semcod Search: implementacja, bieżące zadania i odbiór",
   "status": "implemented",
   "owner": "semcod/search",
   "created": "2026-09-09",
   "updated": "2026-09-24",
   "review_after": "2026-10-09",
-  "source_revision": "a06e6a6b14fba0e3be085e985e4107728b521939",
+  "source_revision": "29adebac8e967378be93b20a10ffa3914be60c37",
   "affected_repositories": [
     "semcod/search"
   ],
@@ -20,7 +20,12 @@
     "https://www.sqlite.org/fts5.html",
     "repo://semcod/search/a06e6a6b14fba0e3be085e985e4107728b521939/tests/intent_acceptance.py",
     "https://github.com/semcod/search/pull/18",
-    "https://github.com/semcod/search/issues/21"
+    "https://github.com/semcod/search/issues/21",
+    "https://github.com/semcod/search/pull/23",
+    "https://github.com/semcod/search/pull/26",
+    "https://github.com/semcod/planfile/pull/162",
+    "https://github.com/subactor/reflex/pull/17",
+    "https://github.com/subactor/onedev-agent/pull/469"
   ],
   "scope": "repository"
 }
@@ -250,7 +255,7 @@ Receipt lokalnego odbioru: SHA-256 `6d1409c4d64badc1911411f9b2c184dce46bfbb721ac
 
 #### Lokalny Planfile i GitHub Issues
 
-**Końcowy wynik audytu: synchronizacja częściowo poprawna.** Tworzenie, brak duplikatów i zamykanie issue z lokalnego `done` działają. Zdalne zamknięcie issue ujawniło opisany poniżej defekt importu; lokalny rekord odzyskano, ale adapter Planfile 0.1.126 wymaga poprawki.
+**Historyczny wynik audytu wersji 5: synchronizacja częściowo poprawna.** Tworzenie, brak duplikatów i zamykanie issue z lokalnego `done` działają. Zdalne zamknięcie issue ujawniło opisany poniżej defekt importu; lokalny rekord odzyskano. Wersja 6 poniżej opisuje wdrożenie istniejącej poprawki i powtórny odbiór.
 
 Początkowo lokalny Planfile nie miał skonfigurowanej integracji GitHub. Dodano przez jego CLI `integrations.github.repo=semcod/search`. Selektywne wysłanie STARTER-009..013 utworzyło [Issues 13–17](https://github.com/semcod/search/issues?q=is%3Aissue+label%3Aplanfile). Powtórna wysyłka nie utworzyła duplikatów. Pobranie `--direction from --managed-only` zaktualizowało te same pięć zgłoszeń i nie utworzyło nowych lokalnych ticketów. Lokalna zmiana STARTER-012 na done zamknęła [issue 16](https://github.com/semcod/search/issues/16); stan CLOSED odczytano ponownie z GitHub.
 
@@ -262,7 +267,7 @@ Początkowo lokalny Planfile nie miał skonfigurowanej integracji GitHub. Dodano
 | STARTER-012 | #16 | Brak konfiguracji sync — naprawiono i sprawdzono |
 | STARTER-013 | #17 | Osobny problem governance w Reflex |
 
-Sprawdzono ręczną synchronizację w obie strony i trwałe powiązania. Nie skonfigurowano harmonogramu ani automatycznego rozwiązywania równoczesnych konfliktów. Ponowne wysłanie po normalizacji danych z GitHub może wykonać aktualizację istniejącego issue. Zgłoszenia #15 i #17 pozostają backlogiem; ten ticket nie naprawia starego FTS ani governance innego repozytorium.
+Sprawdzono ręczną synchronizację w obie strony i trwałe powiązania. Nie skonfigurowano harmonogramu ani automatycznego rozwiązywania równoczesnych konfliktów. Ponowne wysłanie po normalizacji danych z GitHub może wykonać aktualizację istniejącego issue. W chwili odbioru wersji 4 zgłoszenia #15 i #17 pozostawały backlogiem; ich późniejsze naprawy opisuje wersja 6.
 
 #### Rewizje źródeł adapterów
 
@@ -309,9 +314,9 @@ Utworzono prywatne repozytorium https://github.com/semcod/search;
 pierwsza referencja main zawiera zweryfikowaną adopcję. Implementacja Search
 jest dostarczana osobnym PR z gałęzi ticket/001-local-project-search.
 
-W sprawdzonych lokalnych konfiguracjach OneDev/Validator nie ma profilu
-semcod/search. Testy poniżej są lokalną walidacją; nie stanowią niezależnego
-zatwierdzenia PR, protected merge ani wdrożenia produkcyjnego.
+Historyczny odbiór z 9 września poprzedzał wdrożenie profilu OneDev/Validator dla
+semcod/search. Nowsze sekcje dokumentują faktyczne chronione scalenia i wdrożenie
+API; dawnych testów lokalnych nie należy traktować jako dowodu tych publikacji.
 
 ### Odbiór w kontekście zadań — 2026-09-09
 
@@ -360,8 +365,8 @@ potwierdził 714 poprawnych artefaktów, bez driftu i bez modyfikacji rejestru.
 Używać gotowego indeksu do codziennych pytań, a przed decyzjami zależnymi od
 bieżącej treści uruchamiać index dla konkretnej organizacji lub pełnej floty.
 Zwiększać limity tylko tam, gdzie coverage wskazuje brak potrzebnych źródeł.
-Przed publikacją podłączyć testy i checker dokumentacji do chronionego lokalnego
-OneDev oraz niezależnego Validatora. Ewentualne NL przez subllm i integracja
+Utrzymywać testy i checker dokumentacji w działającym chronionym lokalnym
+OneDev oraz niezależnym Validatorze. Ewentualne NL przez subllm i integracja
 z kontrolerem wymagają osobnego kontraktu i obserwowanego testu; obecne komendy
 nie stanowią załadowanej strategii automatycznego działania Subactora.
 
@@ -386,3 +391,197 @@ Receipt odzyskania: SHA-256 `2825eec4b48d841fb4cf71179d43f28ea43d942fa0f4209bb13
 W czasie publikacji znaleziono także mylący skrót błędu OneDev: publiczny status wskazywał wcześniejsze, nieblokujące `STD-PACK-MISSING`, podczas gdy właściwym błędem dokumentu był `DOCS_SCOPE`. Zakres dokumentu poprawiono i chronione CI przeszło. Ulepszenie diagnostyki CI zapisano jako STARTER-014 / [issue #20](https://github.com/semcod/search/issues/20).
 
 Wersja 5 uzupełnia historyczny odbiór wersji 4; nie zmienia implementacji wyszukiwarki ani jej pomiarów. Ostatecznie utworzono siedem powiązań STARTER-009..015 ↔ issues #13, #14, #15, #16, #17, #20, #21. Wyszukiwarka i jej dokumentacja są dostarczone; poprawki starego parsera, FTS, Reflex, diagnostyki CI oraz importu Planfile pozostają osobnymi zgłoszeniami.
+
+
+### Naprawy i wdrożenie — wersja 6, ticket-016/017/018
+
+[PR23](https://github.com/semcod/search/pull/23) został scalony przez niezależny
+Validator po sukcesie OneDev. Kod: `cc10f4b4640f2758e2f429bec477a19a503f4f03`;
+merge: `e86ebee6d2d2d1c55226e723ae5af1c7831af763`. Generyczne nazwy DSL, Python,
+search i projekty nie przechwytują już zakresu starego NL. Pełny owner/repo
+pozostaje jednoznacznym wyborem. Wyszukiwanie tematyczne ogranicza kandydatów
+przez FTS i poziom źródła, a cytaty pobiera dopiero po rankingu. BM25 jest liczony
+dla pierwotnego zapytania: dodatkowe tokeny zakresu nie zmieniają wyniku rankingu.
+Filtry SQL nadal rozstrzygają dokładną tożsamość. Ranking, cytaty i metadane
+czytane są w jednej transakcji, także podczas odświeżania indeksu.
+
+Walidacja: **47 testów i 47 podtestów**, managed governance oraz chronione CI.
+Regresje porównują kolejność z wcześniejszym algorytmem dla wszystkich poziomów
+źródeł, globów, kolizji tokenizacji nazw, remisów i różnych limitów; sprawdzają
+też cytat podczas równoczesnej zmiany źródła.
+
+Dodatkowa regresja ujawniła, że optymalizacja `topic:tasks` pomijała jawne
+`kind:docs` i `kind:code`. [PR26](https://github.com/semcod/search/pull/26)
+ograniczył prefiks ścieżki do `kind:task`. Kod `29adebac8e967378be93b20a10ffa3914be60c37`
+przeszedł **48 testów i 49 podtestów**, chronione CI i niezależną ocenę;
+merge `2da6ae775de98a2ff2294176e0dc9f884693ef63` z 17:12:16 UTC.
+Po wdrożeniu rzeczywisty HTTP dla semcod/search zwrócił dokumenty (1838.363 ms)
+i kod (632.141 ms) przy temacie zadań, zgodnie z jawnym filtrem.
+Wynik nadal wskazuje obserwowany HEAD indeksu, który może poprzedzać wdrożenie.
+
+| Zapytanie FTS | Przed naprawą | Po naprawie: mediana 3 prób |
+| --- | --- | --- |
+| project:semcod/search topic:tests | przekroczone 12 s | 367.711 ms |
+| org:autogrammar topic:architecture | 7814.676 ms | 692.408 ms |
+| text:sqlite limit:5 | 1478.237 ms | 85.027 ms |
+| topic:tests limit:5 | przekroczone 12 s | 385.398 ms |
+
+To pomiary biblioteczne na istniejącym indeksie sprzed pełnego odświeżenia
+(około 152 tys. fragmentów), bez kontroli cache systemu plików i obciążenia
+hosta. Pokazują usunięcie obserwowanych timeoutów; nie stanowią SLA.
+
+#### Działające API i trzy próby
+
+Usługa `subactor-search.service` na `127.0.0.1:18766` została przełączona ze
+starej rewizji `2673ade021aa7a4be1e9087a11e760a2fa8b2a06` na scalony kod `cc10f4b`.
+Następnie wdrożono `29adebac8e967378be93b20a10ffa3914be60c37` z korektą
+jawnego filtra kind. Źródła są w osobnym katalogu release o pełnym SHA.
+Poniższe rzeczywiste próby HTTP pochodzą z pierwszego wdrożenia `cc10f4b`:
+
+| Intencja | Oczekiwany projekt / pozycja | Czas całego HTTP |
+| --- | --- | --- |
+| Opis naturalny → DSL | autogrammar/nlp2dsl / 1 | 98.801 ms |
+| Kod Pythona → kontrakty API i graf wywołań | autogrammar/code2schema / 3 | 15.562 ms |
+| Powtarzające się błędy agentów | subactor/reflex / 1 | 8.183 ms |
+
+Dla każdego oczekiwanego trafienia ponownie porównano hash cytowanego pliku
+z bajtami na dysku. To trzy próbki działania wdrożonej usługi, bez rozgrzewki
+i bez oceny precision/recall całej floty. Pełne pytania i polecenia CLI są powyżej.
+Zapytanie HTTP to `/intent?q=` z tekstem zakodowanym jako parametr URL.
+Powtórzenie na końcowym wdrożeniu `29adebac`: odpowiednio **72.543 ms,
+12.197 ms i 9.137 ms**, te same pozycje 1/3/1; wszystkie trzy hashe źródeł
+ponownie zgodne z plikami live.
+
+#### Odświeżanie i pozostałe braki źródeł
+
+Pełny jawny skan odkrył **924 katalogi**, odświeżył **920**, usunął z indeksu
+2 nieobecne wpisy i zgłosił **4 błędy metadanych Git**. Trwał **1336.842 s**;
+po tej fazie indeks miał 117627 fragmentów przy limicie 80 plików / 512 KiB.
+To koszt pełnej przebudowy na tym hoście, odrębny od czasu gotowego zapytania.
+Przyrostowość nie pomogła w tej serii: wszystkie 920 projekcji wymagało zapisu.
+
+Pozostałe katalogi mają `.git` wskazujące na nieistniejące metadane:
+
+- `autogrammar-worktrees/todo2code-ticket090-hermetic-tests`;
+- `subactor/onedev-agent-deploy-5733634`;
+- `subactor/onedev-agent-procache`;
+- `subactor/platform-deploy`.
+
+Ich pliki zachowano. Istniejące snapshoty pozostają oznaczone jako stare;
+nowy nieczytelny katalog nie dostaje fałszywego rekordu Git. Błąd nazywa się
+`git_metadata_unavailable`. Naprawa lub wycofanie tych checkoutów wymaga
+potwierdzenia właściciela, stanu pracy i dowodów odzyskania. Dalsze działanie
+zapisano w STARTER-016 / [issue24](https://github.com/semcod/search/issues/24).
+
+Po pełnym skanie przywrócono zakres 300 plików / 4 MiB dla semcod, subactor
+i autogrammar. Skan tekstowy obserwowany o 16:45:09 UTC trwał 142.720 s;
+w tej obserwacji indeks miał
+**924 wpisy, 163621 fragmentów, 920 świeżych i 4 stare z błędem odświeżenia**.
+215 projektów ma pominięcia wynikające z limitów. To obserwacja pokrycia,
+nie dowód kompletności kodu.
+
+Harmonogram odświeża te trzy organizacje i uruchamia kolejno indeks tekstu oraz
+intencji, z blokadą równoczesnych zaplanowanych odświeżeń. Zachowano timer
+10 minut od zakończenia poprzedniej pracy. Budżet startu zwiększono z 300 do
+900 sekund po obserwacji kosztu pierwszej przebudowy; przerwany etap wznowiono
+z zatwierdzonych snapshotów projektów. Autogrammar i intencje są teraz częścią
+tej ścieżki. Pozostałe organizacje odświeża się jawnie. Błędy źródeł nadal dają
+niezerowy kod zakończenia; zielony status usługi nie zastępuje listy braków.
+
+Końcowe odświeżenie intencji: 234 projekty, 2 zmienione i 232 niezmienione,
+568 rekordów, zero błędów akwizycji; 245.247 s w tej dużej współdzielonej bazie
+pod obciążeniem hosta. To znacznie więcej niż wcześniejsze 1.346 s w izolowanym
+cache. Obserwowano oczekiwanie procesu na zapis dziennika systemu plików;
+redukcja liczby trwałych zapisów wymaga osobnego pomiaru i zmiany polityki
+odtwarzalnego cache. Harmonogram wznowiono. Jego końcowy `partial_failure`
+uczciwie zachowuje trzy znane błędy tekstowego zakresu; indeks intencji zakończył
+się kodem 0. Czwarty błędny checkout leży poza zakresem tego harmonogramu.
+
+Dodatkowe rzeczywiste zapytania HTTP podczas odświeżania: generyczne NL o DSL
+166.841 ms i zakres `project:*`; testy konkretnego repo 5945.470 ms; temat testów
+całej floty 2859.408 ms. Zwróciły cytaty bez timeoutu. Te próbki pod obciążeniem
+ograniczają interpretację wcześniejszych median — nie każde zapytanie trwa
+poniżej sekundy.
+
+#### Planfile: wykorzystana istniejąca poprawka
+
+Nie tworzono duplikatu naprawy. [Planfile PR162](https://github.com/semcod/planfile/pull/162)
+był już scalony; lokalny checkout i używany pakiet były starsze. Checkout
+przesunięto do `3c261d692e8000342f694112710951c65b16155f`, zachowując wcześniejsze
+niezatwierdzone zmiany. Zbudowano izolowany runtime z istniejącego locka,
+z przypiętym procache `f1548ef488c133617b181005e8fd083eba2cc84b`.
+
+CLI użyte do odbioru i kolejnych synchronizacji, z katalogu `semcod/search`:
+
+```sh
+../planfile/.subactor/cache/search-sync-runtime-3c261d6/bin/planfile sync github --direction from --ticket STARTER-009
+```
+
+Moduł zainstalowanego adaptera ma SHA-256
+`f641d5347fd4e0b1ad6d2885ca86fab85ac9931f8a499600a570b830c6b1d259`.
+Sama wersja pakietu 0.1.126 nie rozróżniała starych i poprawionych bajtów.
+Stara instalacja we współdzielonym środowisku `maskservice/c2004` nie została
+podmieniona: powyższa ścieżka jest sprawdzonym runtime synchronizacji Search.
+
+Pobrano faktycznie zamknięte issues13/16 i odczytano prawidłowe lokalne `done`.
+Dodatkowo rzeczywisty payload issue13 przeszedł lokalne open → done → ponowny
+import w izolowanym Store. `completed` mapuje się na done, `not_planned` na
+canceled, a brak jednoznacznej przyczyny na blocked; znane stany końcowe są
+zachowywane. STARTER-015 / issue21 zamknięto przez ten adapter. To weryfikacja
+selektywnej ręcznej synchronizacji, bez deklaracji nowego harmonogramu sync.
+
+#### Reflex: uzgodniony wcześniejszy merge
+
+[Reflex PR17](https://github.com/subactor/reflex/pull/17) był scalony do
+`d8044de94edca0af3ecce74ae9f809aec964db24`, lecz lokalnie brakowało terminalnego
+receipt ticket-016. Na podstawie ponownie odczytanego merge i dokładnego head
+odtworzono receipt przez wdrożony most Validatora. Zwykłe
+`PYTHONPATH=src:. python3 -m pytest -q` przechodzi **19 testów i GOV-PASS**,
+bez podstawiania bazy i bez edycji zarządzanych plików governance.
+STARTER-013 / issue17 zamknięto po tej próbie.
+
+#### Czytelny błąd CI
+
+[OneDev PR469](https://github.com/subactor/onedev-agent/pull/469), kod
+`76c558b5a4521c7385acbd4d33a2221c8a20c1ce`, wybiera z ograniczonego wyjścia
+ostatni kompletny raport błędu, pomija ostrzeżenia i raporty trybu audit,
+a bez raportu używa końcowej linii wyjątku. Pełne ograniczone detail i stan
+FAIL pozostają zachowane. Dzięki temu wcześniejsze `STD-PACK-MISSING`
+nie przesłania właściwego `DOCS_SCOPE`.
+
+Chroniony profil względem `e8ac7d2a0f734722f729575fe16acde0360da580`:
+**1599 testów**, Ruff, check-config, diff-check i Docs — pięć bramek PASS.
+Powtórzenie użyło tego samego obrazu i natywnej kolejki z blokadami wykonawcy;
+`/tmp` w tmpfs 2 GiB z prawem wykonania zachował wymagania fixture shell
+i rezerwy dysku. Testy trwały 88.94 s. Nie pominięto testów ani nie zmieniono
+produkcyjnego TTL; wcześniejszy nieudany przebieg jest zachowany w historii.
+
+PR469 został zatwierdzony przez niezależnego Validatora i scalony jako
+`a4deef66900385a5cf898a225291089c9b128ae8` o 17:38:20 UTC.
+Do dedykowanego CI Search wdrożono obraz
+`sha256:ae3f930dbe2c47bfa2265989ce621d3841ddc4ff525675123a73931fd36829e1`.
+To dotychczasowy obraz Search z dokładnym modułem diagnostycznym z PR469.
+Oba działające kontenery potwierdziły SHA-256 modułu
+`4c96207466e9cfffaaa622420aac3ab227f54b1bc42cffdd7eb979d2de18ca84`
+i próbę `DOCS_SCOPE: Explicit scope required`. Przed wymianą kolejka była pusta.
+Konfiguracja pięciu bramek źródłowego OneDev i osobny profil Search pozostają
+swoimi chronionymi kontraktami. Nie deklaruje się wdrożenia całej floty OneDev.
+STARTER-014 / issue20 zamknięto po weryfikacji źródła i tego wdrożenia.
+
+#### Stan dostarczenia
+
+Search PR23 i PR26 są scalone; API oraz konfiguracja zaplanowanych odświeżeń
+używają dokładnego kodu `29adebac8e967378be93b20a10ffa3914be60c37`.
+Planfile STARTER-010/011/013/015/017 odpowiadają zamkniętym issues
+#14/#15/#17/#21/#25. Po ponownym imporcie zachowują typowany status `done`.
+STARTER-016 / issue24 pozostaje otwarte: cztery katalogi wymagają uzgodnienia
+właściciela przed naprawą albo wycofaniem. Zachowano ich dane i wcześniejsze
+niezatwierdzone zmiany w podstawowych checkoutach.
+STARTER-018 / [issue27](https://github.com/semcod/search/issues/27) zapisuje
+niestabilny test kwoty cache OneDev: rzeczywisty TTL 15 s może wygasnąć
+między asercjami pod obciążeniem dysku. W serii względem bazy `e8ac7d2`
+1598 testów przeszło, ten jeden zgłosił dodatkowe wywołanie. Dalsza naprawa
+to kontrolowany zegar testu przy zachowaniu produkcyjnego TTL.
+
+Ten dokument publikuje ticket-017. Dowodem jego późniejszego scalenia jest
+stan PR i terminalny receipt kontrolera, a nie treść dokumentu.
