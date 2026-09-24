@@ -3,7 +3,7 @@
   "schema": "wellmanifest.docs/document/v1",
   "id": "acceptance",
   "kind": "analysis",
-  "version": 4,
+  "version": 5,
   "title": "Semcod Search: implementacja, bieżące zadania i odbiór",
   "status": "implemented",
   "owner": "semcod/search",
@@ -19,7 +19,8 @@
     "repo://semcod/search/3f8db992455df41a037948f14b77c641924f6810/test_search.py",
     "https://www.sqlite.org/fts5.html",
     "repo://semcod/search/a06e6a6b14fba0e3be085e985e4107728b521939/tests/intent_acceptance.py",
-    "https://github.com/semcod/search/pull/18"
+    "https://github.com/semcod/search/pull/18",
+    "https://github.com/semcod/search/issues/21"
   ],
   "scope": "repository"
 }
@@ -249,6 +250,8 @@ Receipt lokalnego odbioru: SHA-256 `6d1409c4d64badc1911411f9b2c184dce46bfbb721ac
 
 #### Lokalny Planfile i GitHub Issues
 
+**Końcowy wynik audytu: synchronizacja częściowo poprawna.** Tworzenie, brak duplikatów i zamykanie issue z lokalnego `done` działają. Zdalne zamknięcie issue ujawniło opisany poniżej defekt importu; lokalny rekord odzyskano, ale adapter Planfile 0.1.126 wymaga poprawki.
+
 Początkowo lokalny Planfile nie miał skonfigurowanej integracji GitHub. Dodano przez jego CLI `integrations.github.repo=semcod/search`. Selektywne wysłanie STARTER-009..013 utworzyło [Issues 13–17](https://github.com/semcod/search/issues?q=is%3Aissue+label%3Aplanfile). Powtórna wysyłka nie utworzyła duplikatów. Pobranie `--direction from --managed-only` zaktualizowało te same pięć zgłoszeń i nie utworzyło nowych lokalnych ticketów. Lokalna zmiana STARTER-012 na done zamknęła [issue 16](https://github.com/semcod/search/issues/16); stan CLOSED odczytano ponownie z GitHub.
 
 | Planfile | GitHub | Zakres |
@@ -368,3 +371,18 @@ nie stanowią załadowanej strategii automatycznego działania Subactora.
 Do wyszukiwania możliwości używać `intent`; stare `ask` pozostaje przydatne do cytowanego wyszukiwania tekstu. Kolejne usprawnienia powinny objąć zestaw ocenianych pytań z negatywnymi przykładami, dokładniejsze kontrakty wejść/wyjść, eksporty adapterów z jawnym hash kodu oraz śledzenie zmian plików. Embeddingi lub LLM warto dodać dopiero z pomiarem jakości i kosztu wobec tej bazy. Automatyczne ponowne użycie znalezionego komponentu wymaga sprawdzenia licencji, interfejsu i testów w projekcie docelowym; sam wynik wyszukiwania nie jest zgodą na wykonanie kodu.
 
 Wersja 4 dokumentuje implementację ticket-013 (PR18), a wcześniejsze pomiary wersji 1–3 zachowano powyżej. Chroniony OneDev i niezależny Validator zweryfikowały i scaliły PR18; to zaobserwowany stan tego PR, nie deklaracja weryfikacji każdego projektu we flocie.
+
+
+### Uzupełnienie audytu — wersja 5, ticket-015
+
+Po scaleniu PR19 GitHub zamknął issue #13. Selektywny import do Planfile ogłosił powodzenie, ale zapisał w STARTER-009 status `closed`. Następne `ticket list --format json` pominęło rekord, ponieważ `Ticket.status` dopuszcza `open`, `in_progress`, `review`, `done`, `blocked`, `canceled`, `failed`. Także `ticket update --status done` nie odnalazło niepoprawnego rekordu. To przypadek inny niż przetestowana wcześniej zmiana lokalne `done` → GitHub `closed`.
+
+Przyczyna w zainstalowanym Planfile 0.1.126: `planfile/sync/operations.py`, funkcja `_update_local_ticket`, przepisuje `ext_data["status"]` bez normalizacji do modelu lokalnego. Zarejestrowano STARTER-015 i [GitHub issue #21](https://github.com/semcod/search/issues/21). Wymagany test regresji: zdalne zamknięcie → lokalne `done`, walidacja po zapisie, powtórzony import; zachowanie rozróżnienia `canceled`/`failed`, jeżeli jest znane.
+
+Odzyskanie było ograniczone do STARTER-009: zachowano kopię wadliwego YAML, uzyskano `Store.mutation_lock`, zmieniono status na `done`, zweryfikowano model i zapisano przez atomowy writer Planfile wraz z cache. Ponowny odczyt CLI zwrócił prawidłowy rekord. Nie zmieniono kodu ani wersji zainstalowanego Planfile; błąd może wrócić przy kolejnym imporcie takiego zamknięcia. Do czasu poprawki należy weryfikować lokalne statusy po imporcie zdalnych zamknięć.
+
+Receipt odzyskania: SHA-256 `2825eec4b48d841fb4cf71179d43f28ea43d942fa0f4209bb13c6a1ad47de5b7`. YAML przed: `f044c6e2807069270cfa50d20c7ca296707af1216ffd47660a1663d7c504caa5`; po: `ad5c8257da0b10add6986cfdf96608ff7c557de804c38c0bbe9d3e43e3f92243`. Surowe dane pozostają w prywatnym recovery.
+
+W czasie publikacji znaleziono także mylący skrót błędu OneDev: publiczny status wskazywał wcześniejsze, nieblokujące `STD-PACK-MISSING`, podczas gdy właściwym błędem dokumentu był `DOCS_SCOPE`. Zakres dokumentu poprawiono i chronione CI przeszło. Ulepszenie diagnostyki CI zapisano jako STARTER-014 / [issue #20](https://github.com/semcod/search/issues/20).
+
+Wersja 5 uzupełnia historyczny odbiór wersji 4; nie zmienia implementacji wyszukiwarki ani jej pomiarów. Ostatecznie utworzono siedem powiązań STARTER-009..015 ↔ issues #13, #14, #15, #16, #17, #20, #21. Wyszukiwarka i jej dokumentacja są dostarczone; poprawki starego parsera, FTS, Reflex, diagnostyki CI oraz importu Planfile pozostają osobnymi zgłoszeniami.
