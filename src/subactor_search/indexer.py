@@ -205,6 +205,10 @@ def acquire(item, max_files, max_bytes):
     try:
         if (repo / ".git").exists():
             try:
+                git(repo, "rev-parse", "--git-dir", cap=16384)
+            except ValueError as exc:
+                raise ValueError("git_metadata_unavailable") from exc
+            try:
                 head = git(repo, "rev-parse", "--verify", "HEAD", cap=256).decode().strip()
             except ValueError:
                 gaps.append("head_unavailable_or_unborn")
@@ -232,7 +236,8 @@ def acquire(item, max_files, max_bytes):
                                       -int(p.split('/')[1].split('-')[1]) if p in tasks else 0,
                                       len(Path(p).parts), p))
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        return {"id": project_id, "error": type(exc).__name__ + ": acquisition_failed"}
+        code = "git_metadata_unavailable" if str(exc) == "git_metadata_unavailable" else "acquisition_failed"
+        return {"id": project_id, "error": type(exc).__name__ + ": " + code}
     docs, total = [], 0
     skipped = Counter()
     for rel in paths:
