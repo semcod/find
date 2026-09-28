@@ -1,0 +1,91 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-021",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: continue the measured Search optimization roadmap (Planfile STARTER-021); preserve cited evidence while indexing document lines once.",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P2",
+    "origin": "regression"
+  },
+  "allowedPaths": [
+    "project/ticket-021/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/intent_adapters.py",
+    "tests/benchmark_intent_evidence.py",
+    "tests/test_intent.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "3cea4042253560edb5f7716727be131fb7af25be",
+    "targetBranch": "main",
+    "outcome": "Reuse one per-document line index and cached needle positions for repeated intent evidence extraction.",
+    "nonGoals": [
+      "No change to public result schema or selector semantics.",
+      "No new runtime dependency or Rust repository in this slice.",
+      "No production index migration or service restart."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 75,
+    "budgets": {
+      "maxImplementationFiles": 3,
+      "maxAffectedComponents": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Build a bounded document-local index of splitlines-compatible boundaries once, preserving LF-based line_start and the existing excerpt slice. Cache a bounded number of needle positions per document.",
+      "components": [
+        {
+          "name": "adapter",
+          "paths": [
+            "src/subactor_search/intent_adapters.py"
+          ]
+        },
+        {
+          "name": "verification",
+          "paths": [
+            "tests/test_intent.py",
+            "tests/benchmark_intent_evidence.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert adapter and test changes; intent database schema remains unchanged."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "PYTHONPATH=src:. python3 -m pytest -q tests/test_intent.py"
+        ],
+        "evidence": "Exact evidence equality for LF/CRLF/Unicode line boundaries, repeated and missing needles, selectors, excerpts and hashes."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "./project/governance-check.sh",
+          "git diff --check",
+          "PYTHONPATH=src python3 tests/benchmark_intent_evidence.py --baseline-ref 3cea4042253560edb5f7716727be131fb7af25be"
+        ],
+        "evidence": "Paired 128/256/512-record evidence benchmark with exact result parity."
+      }
+    ]
+  }
+}

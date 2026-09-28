@@ -7,6 +7,8 @@ implementation is vendored. Descriptions are declarations, not runtime proof.
 
 import json
 import re
+from array import array
+from bisect import bisect_left
 
 from .indexer import redact
 from .intent_query import VOCABULARY, concepts
@@ -19,15 +21,71 @@ def strings(value):
     return sorted({x[:200] for x in value if isinstance(x, str)}) if isinstance(value, list) else []
 
 
+class DocumentLines:
+    """Split a source once while retaining the adapter's LF line convention."""
+
+    __slots__ = ("text", "line_starts", "line_ends", "lf_offsets", "positions")
+
+    def __init__(self, text):
+        self.text = text
+        # Fixed-width offsets avoid a Python int object for every line in a
+        # large, still byte-bounded report.
+        line_starts, line_ends, lf_offsets = array("Q", [0]), array("Q"), array("Q")
+        start, position = 0, 0
+        breaks = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+        while position < len(text):
+            char = text[position]
+            if char not in breaks:
+                position += 1
+                continue
+            line_ends.append(position)
+            if char == "\n":
+                lf_offsets.append(position)
+                next_start = position + 1
+            elif char == "\r" and position + 1 < len(text) and text[position + 1] == "\n":
+                lf_offsets.append(position + 1)
+                next_start = position + 2
+            else:
+                next_start = position + 1
+            if next_start < len(text):
+                line_starts.append(next_start)
+            position = start = next_start
+        if start < len(text):
+            line_ends.append(len(text))
+        self.line_starts = line_starts
+        self.line_ends = line_ends
+        self.lf_offsets = lf_offsets
+        self.positions = {}
+
+    def evidence(self, needle):
+        position = -1
+        if needle:
+            if needle in self.positions:
+                position = self.positions[needle]
+            else:
+                position = self.text.find(needle)
+                if len(self.positions) < 64 and len(needle) <= 256:
+                    self.positions[needle] = position
+        start = bisect_left(self.lf_offsets, position) + 1 if position >= 0 else 1
+        end = min(len(self.line_ends), start + 7)
+        excerpt = "\n".join(self.text[self.line_starts[i]:self.line_ends[i]]
+                             for i in range(start - 1, end))
+        return start, max(start, end), excerpt
+
+
+def document_lines(doc):
+    index = doc.get("_evidence_line_index")
+    if index is None or index.text is not doc["body"]:
+        index = DocumentLines(doc["body"])
+        doc["_evidence_line_index"] = index
+    return index
+
+
 def evidence(doc, selector="", needle=""):
-    text = doc["body"]
-    position = text.find(needle) if needle else -1
-    start = text[:position].count("\n") + 1 if position >= 0 else 1
-    lines = text.splitlines()
-    end = min(len(lines), start + 7)
+    start, end, excerpt = document_lines(doc).evidence(needle)
     return {"path": doc["path"], "sha256": doc["digest"], "line_start": start,
             "line_end": max(start, end), "selector": selector,
-            "excerpt": redact("\n".join(lines[start - 1:end]))[:1600]}
+            "excerpt": redact(excerpt)[:1600]}
 
 
 def record(doc, description, *, source_schema, selector="", capabilities=None,
@@ -60,7 +118,9 @@ def adapt(doc):
     if path.lower() == "readme.md":
         # Bound inference to introductory prose, with local context per block.
         # Avoid allowing a mention in a usage example to become a capability.
-        intro = "\n".join(body.splitlines()[:120])
+        index = document_lines(doc)
+        intro = "\n".join(index.text[index.line_starts[i]:index.line_ends[i]]
+                            for i in range(min(120, len(index.line_ends))))
         intro = re.sub(r"```.*?```|~~~.*?~~~", "", intro, flags=re.S)
         for paragraph in re.split(r"\n\s*\n", intro):
             prose = paragraph.strip()
