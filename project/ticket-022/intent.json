@@ -1,0 +1,103 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-022",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: execute Planfile STARTER-022, prototype and benchmark a reusable Rust/PyO3 repository snapshot core for Search.",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-022/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "packages/search-snapshot-core/**"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "4e6bd78e09b7257d4d9d42cd9bc1c87d5ec61c3c",
+    "targetBranch": "main",
+    "outcome": "Add an isolated Rust/PyO3 crate that batches repository discovery, Git metadata, tracked and eligible untracked candidate enumeration, worktree provenance, and bounded file metadata; prove semantic parity and measure its contribution before any production integration.",
+    "nonGoals": [
+      "Do not integrate the crate into production Search indexing or change current Search behavior.",
+      "Do not modify planfile-analyzer or create/publish a separate repository; those repositories have separate ownership.",
+      "Do not claim a Rust speedup unless the paired benchmark demonstrates it with exact output parity.",
+      "Do not migrate redaction, document parsing, hashing, SQL, query ranking, or index storage in this slice."
+    ],
+    "complexity": "L",
+    "estimatedMinutes": 110,
+    "budgets": {
+      "maxImplementationFiles": 9,
+      "maxAffectedComponents": 2,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 3
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Keep the snapshot prototype in a standalone package under packages/search-snapshot-core. Use PyO3 as a batch boundary, gix for repository/index/HEAD/worktree metadata and ignore-aware walking for eligible untracked candidates. Retain the current Python discovery as the benchmark oracle. Return explicit coverage/errors rather than silently dropping roots, enforce path/file/byte bounds, and avoid reading document contents in the Rust acquisition layer.",
+      "components": [
+        {
+          "name": "snapshot-core",
+          "paths": [
+            "packages/search-snapshot-core/**"
+          ]
+        },
+        {
+          "name": "acceptance-evidence",
+          "paths": [
+            "project/ticket-022/**"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [
+        "Add an experimental Python-callable snapshot API inside the isolated crate; it is not imported by Search runtime code."
+      ],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Remove packages/search-snapshot-core and its Rust dependency lockfile; current Search runtime has no dependency on the prototype."
+    },
+    "runtimeDependencies": [
+      "pyo3 0.22 (Python boundary for the batch prototype)",
+      "gix 0.87 (Git index, HEAD and repository provenance)",
+      "ignore 0.4 (Git-ignore-aware untracked walk)"
+    ],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "cargo test --manifest-path packages/search-snapshot-core/Cargo.toml"
+        ],
+        "evidence": "Fixture tests assert exact sorted candidate and provenance parity for tracked/untracked files, ignore rules, symlinks, linked worktrees, non-Git roots and limit/error paths."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "python3 packages/search-snapshot-core/benchmarks/compare_acquisition.py --sample-size 12 --repetitions 5"
+        ],
+        "evidence": "Paired benchmark checks exact normalized output equality before reporting medians and subprocess counts for current Python and the Rust batch API."
+      },
+      {
+        "criterion": "AC-03",
+        "commands": [
+          "cargo fmt --manifest-path packages/search-snapshot-core/Cargo.toml -- --check",
+          "cargo clippy --manifest-path packages/search-snapshot-core/Cargo.toml --all-targets -- -D warnings",
+          "./project/governance-check.sh",
+          "git diff --check"
+        ],
+        "evidence": "All crate and repository gates pass, and the diff contains no production Search or other-repository changes."
+      }
+    ]
+  }
+}
