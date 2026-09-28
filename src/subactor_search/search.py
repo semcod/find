@@ -10,6 +10,11 @@ from .query import compile_query, match_expression
 from .storage import connect
 
 
+# Long project-phrase OR lists make organization queries slower than the SQL
+# scope filter. Keep the FTS prefilter for tiny slices only.
+_FTS_SCOPE_LIMIT = 4
+
+
 def snapshot_freshness(indexed_at, coverage, observed_at):
     age = (observed_at - datetime.fromisoformat(indexed_at)).total_seconds()
     return age, age > 86400 or bool(coverage.get("last_refresh_error"))
@@ -63,8 +68,9 @@ def ask(db_path, text, mode="auto", timeout=12):
             candidate_expression = expression
             scoped = None
             if query.project != "*" or query.org != "*" or query.lang:
-                scoped = db.execute("SELECT p.id FROM projects p WHERE " + where + " LIMIT 129", params).fetchall()
-                if 0 < len(scoped) <= 128:
+                scoped = db.execute("SELECT p.id FROM projects p WHERE " + where + " LIMIT ?",
+                                    params + [_FTS_SCOPE_LIMIT + 1]).fetchall()
+                if 0 < len(scoped) <= _FTS_SCOPE_LIMIT:
                     scope = " OR ".join('"' + r[0].replace('"', '""') + '"' for r in scoped)
                     candidate_expression = "(" + expression + ") AND project:(" + scope + ")"
             # Query authority tiers separately, stopping once the result is full.
@@ -85,7 +91,7 @@ def ask(db_path, text, mode="auto", timeout=12):
                 rest = "NOT (" + roots + ") AND NOT (" + readme + ")"
                 tiers = root_tiers + [(rest + " AND d.kind='docs'", "", ""),
                                       (rest + " AND d.kind!='docs'", "", "")]
-            if query.topic and query.topic != "tasks" and scoped is not None and len(scoped) <= 4:
+            if query.topic and query.topic != "tasks" and scoped is not None and len(scoped) <= _FTS_SCOPE_LIMIT:
                 # A tiny project slice already bounds document reads. Rank once
                 # instead of recomputing global term statistics for each tier.
                 authority = ("CASE WHEN " + roots + " THEN " +

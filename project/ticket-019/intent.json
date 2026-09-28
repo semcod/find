@@ -1,0 +1,92 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-019",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: user requested continuation of measured performance audit; implement bounded FTS scope optimization and verify unchanged retrieval evidence. User explicitly authorized push and protected merge on 2026-09-28.",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P2",
+    "origin": "regression"
+  },
+  "allowedPaths": [
+    "project/ticket-019/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/search.py",
+    "tests/benchmark_scope.py",
+    "tests/test_search.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "6863bd41d9b71fbbcaa2a6ee3627798616306125",
+    "targetBranch": "main",
+    "outcome": "Publish and merge the verified organization-query performance fix through local OneDev and the independent Validator.",
+    "nonGoals": [
+      "No new Rust repository or dependency in this slice.",
+      "No production reindex or service restart in this publication slice.",
+      "Do not modify primary .idea or uv.lock."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 60,
+    "budgets": {
+      "maxImplementationFiles": 3,
+      "maxAffectedComponents": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Apply project-phrase FTS prefilters only to tiny scopes; retain SQL scope authority and original-expression BM25.",
+      "components": [
+        {
+          "name": "retrieval",
+          "paths": [
+            "src/subactor_search/search.py"
+          ]
+        },
+        {
+          "name": "verification",
+          "paths": [
+            "tests/test_search.py",
+            "tests/benchmark_scope.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert source commit; index schema and data remain compatible."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "PYTHONPATH=src:. python3 -m pytest -q",
+          "python3 -m pytest -q tests/diagnostic_service.py"
+        ],
+        "evidence": "Rank, citations, exact identity, scope and no-match regression suite."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "./project/governance-check.sh",
+          "git diff --check",
+          "PYTHONPATH=src python3 tests/benchmark_scope.py --help"
+        ],
+        "evidence": "Governance, whitespace and paired real-index benchmark with evidence parity."
+      }
+    ]
+  }
+}
