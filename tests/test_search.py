@@ -233,6 +233,81 @@ class SearchTests(unittest.TestCase):
         self.assertIn("pip install widget", result["evidence"][0]["excerpt"])
         self.assertNotEqual(ask(self.db, "project:alpha/widget topic:install")["evidence"][0]["sha256"], old_digest)
 
+    def test_broad_scopes_preserve_global_scores_and_citations(self):
+        from subactor_search.query import match_expression
+        from subactor_search.storage import connect
+
+        # Cross both the tiny-scope boundary and the former 128-project bound.
+        # Hyphen/underscore names collide in FTS but remain distinct SQL IDs.
+        names = [f"widget-{i:03d}" for i in range(129)] + ["widget_000"]
+        for i, name in enumerate(names):
+            repo = self.root / "scope" / name
+            repo.mkdir(parents=True)
+            sources = {
+                "README.md": "tests dependencies python IN_PROGRESS\n" * (1 + i % 3),
+                "pyproject.toml": '[project]\nname="tests"\ndependencies=["python"]\n',
+                "docs/README.md": "tests dependencies python IN_PROGRESS\n",
+                "src/check.rs" if i < 128 else "src/check.py": "# tests dependencies python IN_PROGRESS\n",
+                f"project/ticket-{i + 1:03d}/README.md": "- **Status**: IN_PROGRESS\nTask tests\n",
+            }
+            for path, body in sources.items():
+                target = repo / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(body)
+        self.refresh()
+        cases = [
+            "org:scope topic:tests", "org:scope topic:dependencies",
+            "org:scope text:tests", "org:scope topic:tasks",
+            "org:scope topic:tasks kind:code", "org:scope topic:tests kind:docs",
+            "org:scope lang:Rust topic:tests", "org:scope lang:Python text:tests",
+            "project:scope/widget-* topic:tests",
+            "project:scope/widget-00[0-3] topic:tests",
+            "project:scope/widget-00[0-4] topic:tests",
+            "project:scope/widget-00[0-4] topic:dependencies",
+            "project:scope/widget-000 topic:tests", "project:scope/widget_000 topic:tests",
+            "project:scope/* org:alpha topic:tests", "org:missing topic:tests",
+            "org:scope lang:Java topic:tests", "org:scope text:absentmarker",
+        ]
+        for case in cases:
+            for limit in [1, 8, 50]:
+                with self.subTest(case=case, limit=limit):
+                    query = parse_dsl(f"{case} limit:{limit}")
+                    predicates = ["d.project GLOB ?", "d.project GLOB ?"]
+                    params = [match_expression(query), query.project, query.org + "/*"]
+                    if query.kind:
+                        predicates.append("d.kind=?")
+                        params.append(query.kind)
+                    if query.lang:
+                        predicates.append("EXISTS(SELECT 1 FROM json_each(p.profile,'$.languages') "
+                                          "WHERE lower(value)=lower(?))")
+                        params.append(query.lang)
+                    authority = ""
+                    if query.topic == "tasks":
+                        authority = "CAST(substr(d.path,16) AS INTEGER) DESC,d.start_line,"
+                    elif query.topic:
+                        rank = 0 if query.topic == "dependencies" else 2
+                        authority = ("CASE WHEN d.path IN ('package.json','pyproject.toml','Cargo.toml','go.mod') "
+                                     f"THEN {rank} WHEN lower(d.path)='readme.md' THEN 1 "
+                                     "WHEN d.kind='docs' THEN 3 ELSE 4 END,")
+                    # Independent, simple global ranking without project-token
+                    # prefilters or tiered candidate queries serves as the oracle.
+                    db = connect(self.db)
+                    try:
+                        expected = db.execute(
+                            "SELECT d.project,d.path,d.start_line,d.end_line,d.digest,"
+                            "snippet(search_fts,0,'','',' … ',48) FROM search_fts "
+                            "JOIN documents d ON d.id=search_fts.rowid JOIN projects p ON p.id=d.project "
+                            "WHERE search_fts MATCH ? AND " + " AND ".join(predicates) +
+                            " ORDER BY " + authority + "bm25(search_fts,1,2,2),"
+                            "d.project,d.path,d.start_line LIMIT ?", params + [limit]).fetchall()
+                    finally:
+                        db.close()
+                    actual = ask(self.db, query.dsl())
+                    self.assertEqual(
+                        [(e["project"], e["path"], e["line_start"], e["line_end"],
+                          e["sha256"], e["excerpt"]) for e in actual["evidence"]],
+                        [tuple(row) for row in expected])
+
     def test_dsl_validation_and_round_trip(self):
         for text in ["project:a project:b", "limit:0", "kind:invalid", "limit:100000",
                      "unknown:value", "text:", 'text:"unclosed']:
