@@ -15,7 +15,9 @@ from pathlib import Path
 
 from .storage import connect
 
-VERSION = "indexer/v3"
+# Bump whenever acquisition, redaction, profile extraction or chunking changes:
+# the fingerprint now identifies projection inputs, not the derived profile.
+VERSION = "indexer/v4"
 SKIP = {".git", ".worktrees", "worktrees", "node_modules", "vendor", "venv", ".venv",
         "__pycache__", "dist", "build", "target", "project", ".subactor", ".governance",
         ".idea", ".cache", "backups", "logs", "coverage"}
@@ -196,7 +198,7 @@ def extract_profile(project_id, documents, files):
     return profile
 
 
-def acquire(item, max_files, max_bytes):
+def acquire(item, max_files, max_bytes, previous_fingerprint=None):
     project_id, repo = item
     started = now()
     head = None
@@ -273,8 +275,7 @@ def acquire(item, max_files, max_bytes):
             kind = "analysis"
         if rel in tasks:
             kind = "task"
-        docs.append({"path": rel, "body": redact(text), "digest": digest(raw), "kind": kind})
-    profile = extract_profile(project_id, docs, paths)
+        docs.append({"path": rel, "body": text, "digest": digest(raw), "kind": kind})
     coverage = {"selection": "allowlisted text plus current declared ticket README summaries; no participant logs",
                 "checkout": checkout,
                 "tasks": {"source": "primary-checkout" if checkout["kind"] == "primary" else checkout["kind"],
@@ -284,7 +285,16 @@ def acquire(item, max_files, max_bytes):
                 "bytes": total, "skipped": dict(skipped), "gaps": gaps,
                 "bounded": True, "live_runtime_verified": False}
     identity = [(d["path"], d["digest"], d["kind"]) for d in docs]
-    fingerprint = digest(json.dumps([VERSION, head, identity, coverage, profile], sort_keys=True).encode())
+    # Profile languages include candidates outside the document budget. They
+    # must invalidate the shortcut even if selected bytes and counts match.
+    languages = sorted({LANGS[Path(p).suffix] for p in paths if Path(p).suffix in LANGS})
+    fingerprint = digest(json.dumps([VERSION, head, identity, coverage, languages], sort_keys=True).encode())
+    if fingerprint == previous_fingerprint:
+        return {"id": project_id, "indexed_at": started,
+                "coverage": coverage, "fingerprint": fingerprint}
+    for doc in docs:
+        doc["body"] = redact(doc["body"])
+    profile = extract_profile(project_id, docs, paths)
     return {"id": project_id, "path": str(repo), "head": head, "indexed_at": started,
             "documents": docs, "profile": profile, "coverage": coverage, "fingerprint": fingerprint}
 
@@ -317,8 +327,12 @@ def index_fleet(db_path, root, organizations=(), max_files=80, max_bytes=524288,
                "removed": 0, "documents": 0, "organizations": list(organizations)}
     db = connect(db_path, write=True)
     try:
+        # Keep SQLite access on the writer thread; workers receive only hashes
+        # for this root. The existing identity collision check still applies.
+        prior = {row["id"]: row["fingerprint"] for row in db.execute(
+            "SELECT id,fingerprint FROM projects WHERE root=?", (str(root),))}
         with ThreadPoolExecutor(max_workers=workers) as executor:
-            results = executor.map(lambda item: acquire(item, max_files, max_bytes), projects)
+            results = executor.map(lambda item: acquire(item, max_files, max_bytes, prior.get(item[0])), projects)
             for result in results:
                 if "error" in result:
                     summary["failed"].append(result)

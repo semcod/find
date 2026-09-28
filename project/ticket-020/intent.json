@@ -1,0 +1,91 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-020",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: continue the measured Search optimization roadmap (Planfile STARTER-020), including previously authorized push and protected merge.",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P2",
+    "origin": "regression"
+  },
+  "allowedPaths": [
+    "project/ticket-020/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/indexer.py",
+    "tests/benchmark_refresh.py",
+    "tests/test_incremental.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "9c4847e5013a242e4e050f1222580f6cb3c9de9d",
+    "targetBranch": "main",
+    "outcome": "Publish and merge early raw-content fingerprint comparison so unchanged projects skip redaction and profile parsing.",
+    "nonGoals": [
+      "No new Rust repository or dependency in this slice.",
+      "No production reindex or service restart in this publication slice.",
+      "Do not modify primary .idea or uv.lock."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 90,
+    "budgets": {
+      "maxImplementationFiles": 3,
+      "maxAffectedComponents": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Compare a versioned fingerprint of selected raw hashes, coverage, HEAD and candidate languages before deriving redacted documents and profiles. Rebuild changed projects atomically; keep the storage schema.",
+      "components": [
+        {
+          "name": "indexer",
+          "paths": [
+            "src/subactor_search/indexer.py"
+          ]
+        },
+        {
+          "name": "verification",
+          "paths": [
+            "tests/test_incremental.py",
+            "tests/benchmark_refresh.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert source commit; index schema and data remain compatible."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "PYTHONPATH=src:. python3 -m pytest -q tests tests/diagnostic_service.py"
+        ],
+        "evidence": "Warm refresh skips projection; uncommitted bytes, selection, languages, limits, redaction and recovery match fresh indexing."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "./project/governance-check.sh",
+          "git diff --check",
+          "PYTHONPATH=src python3 tests/benchmark_refresh.py --baseline-ref 9c4847e5013a242e4e050f1222580f6cb3c9de9d"
+        ],
+        "evidence": "Paired private-index refresh benchmark with stable row and FTS evidence parity."
+      }
+    ]
+  }
+}
