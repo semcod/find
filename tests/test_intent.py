@@ -12,6 +12,7 @@ from io import StringIO
 
 from subactor_search.__main__ import main, make_server
 from subactor_search.intent_index import index_intents
+from subactor_search.intent_adapters import DocumentLines, adapt, evidence
 from subactor_search.intent_query import compile_intent
 from subactor_search.intent_search import search_intents
 from subactor_search.mcp_server import handle_message
@@ -44,6 +45,53 @@ class IntentTests(unittest.TestCase):
         self.assertFalse(hit['match']['verified_runtime'])
         self.assertEqual(hit['match']['inputs'], [])
         self.assertEqual(hit['match']['inferred_inputs'], ['natural-language'])
+
+    def test_evidence_line_contract_for_unicode_and_mixed_newlines(self):
+        body = "alpha\r\nbeta\nγ\u2028delta\rTAIL\n"
+        doc = {'path': 'evidence.json', 'digest': 'source-hash', 'body': body}
+        for needle, selector in [('TAIL', '/events/0'), ('\u2028', '/purpose'),
+                                 ('not-present', '/missing'), ('', '')]:
+            with self.subTest(needle=needle):
+                position = body.find(needle) if needle else -1
+                start = body[:position].count('\n') + 1 if position >= 0 else 1
+                lines = body.splitlines()
+                end = min(len(lines), start + 7)
+                expected = {'path': doc['path'], 'sha256': doc['digest'], 'line_start': start,
+                            'line_end': max(start, end), 'selector': selector,
+                            'excerpt': '\n'.join(lines[start - 1:end])[:1600]}
+                from subactor_search.indexer import redact
+                expected['excerpt'] = redact(expected['excerpt'])
+                self.assertEqual(evidence(doc, selector, needle), expected)
+
+    def test_many_records_split_one_document_once_and_reuse_needles(self):
+        source = {'path': 'intract-scan.json', 'digest': 'source-hash',
+                  'body': json.dumps([
+                      {'file': 'src/a.py', 'line': i + 1, 'scope': 'function',
+                       'intent': 'search.capability_' + str(i % 8)}
+                      for i in range(512)], indent=2)}
+        with patch('subactor_search.intent_adapters.DocumentLines', wraps=DocumentLines) as build_index:
+            records, quality, gaps = adapt(source)
+        self.assertEqual(len(records), 512)
+        self.assertEqual(quality, [])
+        self.assertEqual(gaps, [])
+        self.assertEqual(build_index.call_count, 1)
+        self.assertEqual(len(source['_evidence_line_index'].positions), 8)
+
+    def test_evidence_index_matches_splitlines_for_every_python_boundary(self):
+        separators = ['\n', '\r', '\r\n', '\v', '\f', '\x1c', '\x1d', '\x1e',
+                      '\x85', '\u2028', '\u2029']
+        body = ''.join(f'line-{i}{separator}' for i, separator in enumerate(separators)) + 'tail'
+        doc = {'path': 'all-lines.json', 'digest': 'all-separators', 'body': body}
+        for needle in ['line-0', 'line-2', 'line-10', 'tail', 'absent']:
+            position = body.find(needle)
+            start = body[:position].count('\n') + 1 if position >= 0 else 1
+            lines = body.splitlines()
+            end = min(len(lines), start + 7)
+            with self.subTest(needle=needle):
+                hit = evidence(doc, '/selector', needle)
+                self.assertEqual(hit['line_start'], start)
+                self.assertEqual(hit['line_end'], max(start, end))
+                self.assertEqual(hit['excerpt'], '\n'.join(lines[start - 1:end]))
 
     def test_incremental_skips_adapter_and_redacts_metadata(self):
         with patch('subactor_search.intent_index.adapt', side_effect=AssertionError('unchanged projection reparsed')):
