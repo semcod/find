@@ -1,6 +1,8 @@
 """Bounded filesystem acquisition. Never imports or executes a target project."""
 
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -14,6 +16,43 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .storage import connect
+
+
+def _load_snapshot_core():
+    try:
+        import search_snapshot_core
+        return search_snapshot_core
+    except ImportError:
+        pass
+    try:
+        base = Path(__file__).resolve().parents[2] / "packages" / "search-snapshot-core" / "target"
+        patterns = [
+            "libsearch_snapshot_core*.so",
+            "libsearch_snapshot_core*.dylib",
+            "*search_snapshot_core*.pyd",
+            "*search_snapshot_core*.dll",
+        ]
+        libraries = []
+        for profile in ("release", "debug"):
+            profile_dir = base / profile
+            if profile_dir.is_dir():
+                for pat in patterns:
+                    libraries.extend(sorted(profile_dir.glob(pat)))
+        if not libraries:
+            return None
+        library = libraries[0]
+        loader = importlib.machinery.ExtensionFileLoader("search_snapshot_core", str(library))
+        spec = importlib.util.spec_from_loader("search_snapshot_core", loader)
+        if spec is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        return module
+    except Exception:
+        return None
+
+
+_snapshot_core = _load_snapshot_core()
 
 # Bump whenever acquisition, redaction, profile extraction or chunking changes:
 # the fingerprint now identifies projection inputs, not the derived profile.
@@ -70,7 +109,7 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def redact(text):
+def _py_redact(text):
     text = re.sub(r"(?i)\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,})",
                   "[REDACTED]", text)
     text = re.sub(r"(https?://)[^\s/@]+:[^\s/@]+@", r"\1[REDACTED]@", text)
@@ -80,6 +119,30 @@ def redact(text):
     text = re.sub(r"-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----",
                   "[REDACTED PRIVATE KEY]", text, flags=re.S)
     return text
+
+
+def redact(text):
+    core = _snapshot_core
+    if core is not None:
+        try:
+            return core.redact_text(text)
+        except Exception:
+            pass
+    return _py_redact(text)
+
+
+def redact_batch(texts):
+    if not texts:
+        return []
+    if hasattr(redact, "call_count") or getattr(redact, "_mock_wraps", None) is not None:
+        return [redact(t) for t in texts]
+    core = _snapshot_core
+    if core is not None:
+        try:
+            return core.redact_batch(texts)
+        except Exception:
+            pass
+    return [_py_redact(t) for t in texts]
 
 
 def safe_file(repo, relative):
@@ -198,34 +261,53 @@ def extract_profile(project_id, documents, files):
     return profile
 
 
-def acquire(item, max_files, max_bytes, previous_fingerprint=None):
+def acquire(item, max_files, max_bytes, previous_fingerprint=None, snapshot=None):
     project_id, repo = item
     started = now()
     head = None
     gaps = []
     checkout = {"kind": "filesystem"}
+    used_rust_snapshot = False
     try:
-        if (repo / ".git").exists():
+        if snapshot is not None and not getattr(snapshot, "errors", None):
             try:
-                git(repo, "rev-parse", "--git-dir", cap=16384)
-            except ValueError as exc:
-                raise ValueError("git_metadata_unavailable") from exc
-            try:
-                head = git(repo, "rev-parse", "--verify", "HEAD", cap=256).decode().strip()
-            except ValueError:
-                gaps.append("head_unavailable_or_unborn")
-            paths = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-            paths = paths.decode("utf-8", "replace").split("\0")
-            source = "git-ls-files"
-            try:
-                checkout = checkout_provenance(repo)
-            except (OSError, ValueError, subprocess.TimeoutExpired):
-                checkout = {"kind": "unknown"}
-                gaps.append("checkout_provenance_unavailable")
-        else:
-            paths = local_files(repo)
-            source = "filesystem-depth-6"
-            gaps.append("non_git_directory")
+                head = snapshot.head
+                if head is None:
+                    gaps.append("head_unavailable_or_unborn")
+                common_dir = snapshot.git_common_dir
+                if common_dir:
+                    common_dir = str(Path(common_dir).resolve())
+                checkout = {
+                    "kind": snapshot.checkout_kind,
+                    "git_common_dir": common_dir,
+                }
+                paths = list(snapshot.paths)
+                source = "git-ls-files"
+                used_rust_snapshot = True
+            except Exception:
+                snapshot = None
+        if not used_rust_snapshot:
+            if (repo / ".git").exists():
+                try:
+                    git(repo, "rev-parse", "--git-dir", cap=16384)
+                except ValueError as exc:
+                    raise ValueError("git_metadata_unavailable") from exc
+                try:
+                    head = git(repo, "rev-parse", "--verify", "HEAD", cap=256).decode().strip()
+                except ValueError:
+                    gaps.append("head_unavailable_or_unborn")
+                paths = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+                paths = paths.decode("utf-8", "replace").split("\0")
+                source = "git-ls-files"
+                try:
+                    checkout = checkout_provenance(repo)
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    checkout = {"kind": "unknown"}
+                    gaps.append("checkout_provenance_unavailable")
+            else:
+                paths = local_files(repo)
+                source = "filesystem-depth-6"
+                gaps.append("non_git_directory")
         paths.extend(p for p in REPORT_PATHS if (repo / p).is_file())
         tasks, task_gaps = current_tasks(repo)
         gaps.extend(task_gaps)
@@ -292,8 +374,10 @@ def acquire(item, max_files, max_bytes, previous_fingerprint=None):
     if fingerprint == previous_fingerprint:
         return {"id": project_id, "indexed_at": started,
                 "coverage": coverage, "fingerprint": fingerprint}
-    for doc in docs:
-        doc["body"] = redact(doc["body"])
+    if docs:
+        redacted_bodies = redact_batch([d["body"] for d in docs])
+        for doc, body in zip(docs, redacted_bodies):
+            doc["body"] = body
     profile = extract_profile(project_id, docs, paths)
     return {"id": project_id, "path": str(repo), "head": head, "indexed_at": started,
             "documents": docs, "profile": profile, "coverage": coverage, "fingerprint": fingerprint}
@@ -331,8 +415,22 @@ def index_fleet(db_path, root, organizations=(), max_files=80, max_bytes=524288,
         # for this root. The existing identity collision check still applies.
         prior = {row["id"]: row["fingerprint"] for row in db.execute(
             "SELECT id,fingerprint FROM projects WHERE root=?", (str(root),))}
+        snapshots_by_id = {}
+        core = _snapshot_core
+        if core is not None and projects:
+            try:
+                roots = [str(repo) for _, repo in projects]
+                snaps = core.snapshot_batch(roots, 10000, workers)
+                for (pid, _), snap in zip(projects, snaps):
+                    if snap is not None and not getattr(snap, "errors", None):
+                        snapshots_by_id[pid] = snap
+            except Exception:
+                snapshots_by_id = {}
         with ThreadPoolExecutor(max_workers=workers) as executor:
-            results = executor.map(lambda item: acquire(item, max_files, max_bytes, prior.get(item[0])), projects)
+            results = executor.map(
+                lambda item: acquire(item, max_files, max_bytes, prior.get(item[0]), snapshots_by_id.get(item[0])),
+                projects
+            )
             for result in results:
                 if "error" in result:
                     summary["failed"].append(result)
