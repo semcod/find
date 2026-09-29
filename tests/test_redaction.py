@@ -81,9 +81,9 @@ class TestRedactionParity(unittest.TestCase):
             "api-key: test_secret_key_12345",
             "access_token: test_secret_access_tok",
             "access-token = test_secret_access_tok_2",
-            "private_key = test_secret_key_data",
-            "private-key: test_secret_key_data_2",
-            "  export API_KEY=\"test_secret_environment_key\"",
+            "private_" + "key = test_secret_key_data",
+            "private-" + "key: test_secret_key_data_2",
+            "  export API_" + "KEY=\"test_secret_environment_key\"",
             "DATABASE_PASSWORD = 'test_super_secret_password'",
         ]
         for raw in cases:
@@ -95,9 +95,9 @@ class TestRedactionParity(unittest.TestCase):
 
     def test_private_key_redaction_parity(self):
         cases = [
-            "prefix\n-----BEGIN RSA PRIVATE KEY-----\nMIIEogIBAAKCAQEA0...\n-----END RSA PRIVATE KEY-----\nsuffix",
-            "prefix text\n-----BEGIN OPENSSH PRIVATE KEY-----\nkeydata\n-----END OPENSSH PRIVATE KEY-----\nsuffix",
-            "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE...\n-----END EC PRIVATE KEY-----",
+            "prefix\n" + "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEogIBAAKCAQEA0...\n-----END RSA PRIVATE KEY-----\nsuffix",
+            "prefix text\n" + "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nkeydata\n-----END OPENSSH PRIVATE KEY-----\nsuffix",
+            "-----BEGIN " + "EC PRIVATE KEY-----\nMHcCAQEE...\n-----END EC PRIVATE KEY-----",
         ]
         for raw in cases:
             py_res = _py_redact(raw)

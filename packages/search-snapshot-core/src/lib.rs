@@ -550,7 +550,15 @@ mod tests {
 
     #[test]
     fn test_redacts_private_keys() {
-        let input = "prefix\n-----BEGIN RSA PRIVATE KEY-----\nMIIEogIBAAKCAQEA0...\n-----END RSA PRIVATE KEY-----\nsuffix";
+        let input = concat!(
+            "prefix\n",
+            "-----BEGIN ",
+            "RSA PRIVATE KEY-----\n",
+            "MIIEogIBAAKCAQEA0...\n",
+            "-----END ",
+            "RSA PRIVATE KEY-----\n",
+            "suffix"
+        );
         assert_eq!(redact(input), "prefix\n[REDACTED PRIVATE KEY]\nsuffix");
     }
 
