@@ -1,0 +1,71 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-023",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: integrate the measured Rust snapshot and batched secret redaction into Search indexing; test, publish and merge through the protected local delivery process.",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-023/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "packages/search-snapshot-core/**",
+    "src/subactor_search/**",
+    "tests/**"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md",
+    "pyproject.toml",
+    "uv.lock",
+    ".governance/**"
+  ],
+  "stacks": ["python", "rust"],
+  "dependsOn": ["ticket-022"],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "b0c0dd8528f446817c3f2fdbfb15d15ef01d5b0b",
+    "targetBranch": "main",
+    "outcome": "Integrate the existing PyO3 snapshot API and batched Rust redaction into Search document acquisition, preserving exact Python output parity and safe fallback on unavailable or incomplete Rust coverage; demonstrate whole-refresh benefit before enabling the fast path.",
+    "nonGoals": [
+      "Do not change document, SQLite or public API schemas, ranking, or redaction semantics.",
+      "Do not edit root dependency manifests owned by the governance workstream or create a new repository.",
+      "Do not treat unavailable Rust code or incomplete snapshot coverage as successful acquisition.",
+      "Do not remove the Python implementation or fallback in this delivery."
+    ],
+    "complexity": "L",
+    "estimatedMinutes": 110,
+    "budgets": {
+      "maxImplementationFiles": 15,
+      "maxAffectedComponents": 3,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 3
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Keep the reusable snapshot and redaction implementation in packages/search-snapshot-core and call it once per bounded acquisition batch. Rust redaction must match the current Python function exactly. Search must retain the Python oracle and fallback for import failures, incomplete repository coverage, and Rust errors. Do not modify the governance-owned Python package dependency manifests; prove the extension can be built and loaded through the existing crate workflow before routing production acquisition through it. If a deployable build path cannot be established within this ticket's allowed ownership, retain the verified benchmark and stop before claiming production integration.",
+      "components": [
+        {"name": "snapshot-core", "paths": ["packages/search-snapshot-core/**"]},
+        {"name": "search-indexer", "paths": ["src/subactor_search/**"]},
+        {"name": "parity-and-performance-tests", "paths": ["tests/**", "project/ticket-023/**"]}
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": ["Add a batch redaction callable to the existing internal PyO3 module; no public Search API changes."],
+      "dataChanges": [],
+      "ui": {"impact": "none", "states": [], "evidence": []},
+      "rollback": "Disable the optional Rust fast path and continue using the existing Python acquisition and redaction code; the Rust crate remains independently buildable."
+    },
+    "runtimeDependencies": [
+      "Existing PyO3 0.22 dependency in search-snapshot-core; no new Python runtime dependency."
+    ],
+    "validation": [
+      {"criterion": "AC-01", "commands": ["cargo test --manifest-path packages/search-snapshot-core/Cargo.toml", "python -m unittest tests.test_redaction"], "evidence": "Exact output parity against Python on current documents and adversarial fixtures, including multiline and Unicode input; no unredacted secrets."},
+      {"criterion": "AC-02", "commands": ["python -m unittest discover -s tests"], "evidence": "Integration tests exercise successful batch use and safe Python fallback on absent extension, incomplete coverage and Rust errors without losing documents."},
+      {"criterion": "AC-03", "commands": ["python tests/benchmark_refresh.py --help"], "evidence": "Run paired end-to-end measurements on the bounded complete repository sample, verify normalized output parity, report incomplete coverage fallback and achieve at least 1.5x median speedup."},
+      {"criterion": "AC-04", "commands": ["cargo fmt --manifest-path packages/search-snapshot-core/Cargo.toml -- --check", "cargo clippy --manifest-path packages/search-snapshot-core/Cargo.toml --all-targets -- -D warnings", "./project/governance-check.sh", "git diff --check"], "evidence": "Required Rust, Python, governance and stack checks pass within declared file, component, interface and dependency budgets."}
+    ]
+  }
+}

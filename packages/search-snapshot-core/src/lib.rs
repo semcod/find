@@ -2,11 +2,13 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Component, Path, PathBuf},
+    sync::LazyLock,
 };
 
 use gix::bstr::ByteSlice;
 use ignore::WalkBuilder;
 use pyo3::prelude::*;
+use regex::Regex;
 
 const WALK_ENTRY_LIMIT: usize = 250_000;
 
@@ -142,7 +144,7 @@ fn snapshot_one(input: &str, max_candidates: usize) -> RepositorySnapshot {
                 if entry.file_name() == ".git" && is_directory {
                     return false;
                 }
-                !(is_directory && entry.path() != root && entry.path().join(".git").is_file())
+                !(is_directory && entry.path() != root && entry.path().join(".git").exists())
             }
         })
         .max_depth(Some(64));
@@ -247,10 +249,80 @@ fn snapshot_batch(
     py.allow_threads(|| snapshot_batch_inner(roots, max_candidates, workers))
 }
 
+static TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,})",
+    )
+    .expect("valid token regex")
+});
+
+static URL_CRED_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(https?://)[^\s/@]+:[^\s/@]+@").expect("valid url credentials regex")
+});
+
+static BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(bearer\s+)[A-Za-z0-9_.-]{16,}").expect("valid bearer regex")
+});
+
+static SECRET_ASSIGN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^([^\n]*(?:password|passwd|secret|api[_-]?key|access[_-]?token|private[_-]?key)[^\n]{0,40}[:=])[^\n]+$")
+        .expect("valid secret assignment regex")
+});
+
+static PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----")
+        .expect("valid private key regex")
+});
+
+pub fn redact(text: &str) -> String {
+    let text = TOKEN_RE.replace_all(text, "[REDACTED]");
+    let text = URL_CRED_RE.replace_all(&text, "${1}[REDACTED]@");
+    let text = BEARER_RE.replace_all(&text, "${1}[REDACTED]");
+    let text = SECRET_ASSIGN_RE.replace_all(&text, "${1} [REDACTED]");
+    let text = PRIVATE_KEY_RE.replace_all(&text, "[REDACTED PRIVATE KEY]");
+    text.into_owned()
+}
+
+/// Redact secrets in a single text string.
+#[pyfunction]
+fn redact_text(text: &str) -> String {
+    redact(text)
+}
+
+/// Redact secrets in a batch of texts in parallel.
+#[pyfunction]
+fn redact_batch(py: Python<'_>, texts: Vec<String>) -> Vec<String> {
+    py.allow_threads(|| {
+        if texts.len() <= 4 {
+            texts.iter().map(|s| redact(s)).collect()
+        } else {
+            let worker_count = 4.min(texts.len());
+            let chunk_size = texts.len().div_ceil(worker_count);
+            std::thread::scope(|scope| {
+                let workers: Vec<_> = texts
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        scope.spawn(move || chunk.iter().map(|s| redact(s)).collect::<Vec<_>>())
+                    })
+                    .collect();
+                let mut results = Vec::with_capacity(texts.len());
+                for worker in workers {
+                    if let Ok(res) = worker.join() {
+                        results.extend(res);
+                    }
+                }
+                results
+            })
+        }
+    })
+}
+
 #[pymodule]
 fn search_snapshot_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<RepositorySnapshot>()?;
     module.add_function(wrap_pyfunction!(snapshot_batch, module)?)?;
+    module.add_function(wrap_pyfunction!(redact_text, module)?)?;
+    module.add_function(wrap_pyfunction!(redact_batch, module)?)?;
     Ok(())
 }
 
@@ -432,5 +504,59 @@ mod tests {
 
         let result = snapshot_one(temp.path().to_str().unwrap(), 100);
         assert_eq!(result.errors, vec!["tracked_path_not_utf8"]);
+    }
+
+    #[test]
+    fn test_redacts_tokens() {
+        assert_eq!(redact("sample: ghp_1234567890123456"), "sample: [REDACTED]");
+        assert_eq!(redact("sample: GHP_1234567890123456"), "sample: [REDACTED]");
+        assert_eq!(
+            redact("pat: github_pat_1234567890123456"),
+            "pat: [REDACTED]"
+        );
+        assert_eq!(redact("key: sk-1234567890123456"), "key: [REDACTED]");
+        assert_eq!(redact("too_short: ghp_12345"), "too_short: ghp_12345");
+    }
+
+    #[test]
+    fn test_redacts_url_credentials() {
+        assert_eq!(
+            redact("clone: https://user:pass@github.com/repo.git"),
+            "clone: https://[REDACTED]@github.com/repo.git"
+        );
+        assert_eq!(
+            redact("regular: https://github.com/repo.git"),
+            "regular: https://github.com/repo.git"
+        );
+    }
+
+    #[test]
+    fn test_redacts_bearer_tokens() {
+        assert_eq!(
+            redact("Authorization: Bearer my-secret-token-123456"),
+            "Authorization: Bearer [REDACTED]"
+        );
+        assert_eq!(redact("bearer token_1234567890_extra"), "bearer [REDACTED]");
+    }
+
+    #[test]
+    fn test_redacts_secret_assignments() {
+        let input =
+            "name = \"test\"\npassword: test_password_secret\napi_key = test_secret_key_123\nnormal_line = true";
+        let expected =
+            "name = \"test\"\npassword: [REDACTED]\napi_key = [REDACTED]\nnormal_line = true";
+        assert_eq!(redact(input), expected);
+    }
+
+    #[test]
+    fn test_redacts_private_keys() {
+        let input = "prefix\n-----BEGIN RSA PRIVATE KEY-----\nMIIEogIBAAKCAQEA0...\n-----END RSA PRIVATE KEY-----\nsuffix";
+        assert_eq!(redact(input), "prefix\n[REDACTED PRIVATE KEY]\nsuffix");
+    }
+
+    #[test]
+    fn test_preserves_unicode_and_clean_text() {
+        let clean = "Zażółć gęślą jaźń 🚀 123 456\nStandard text with nothing sensitive.";
+        assert_eq!(redact(clean), clean);
     }
 }
