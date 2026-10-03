@@ -14,7 +14,7 @@ from .intent_contracts import project_catalog
 from .indexer import redact
 from .intent_query import VOCABULARY, concepts
 
-VERSION = "intent-adapters/v2"
+VERSION = "intent-adapters/v3"
 MAX_RECORDS = 512
 
 
@@ -90,9 +90,9 @@ def evidence(doc, selector="", needle=""):
 
 
 def record(doc, description, *, source_schema, selector="", capabilities=None,
-           inputs=(), outputs=(), effects=(), domain="", commands=(), priority=1, target=None):
+           inputs=(), outputs=(), effects=(), domain="", commands=(), priority=1, target=None, allow_unmapped=False):
     inferred = concepts(description) if capabilities is None else list(capabilities)
-    if not inferred:
+    if not inferred and not allow_unmapped:
         return None
     return {"capabilities": sorted(set(inferred)), "description": redact(description)[:1200],
             "inputs": list(inputs), "outputs": list(outputs), "effects": list(effects),
