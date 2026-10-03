@@ -70,10 +70,12 @@ def project_catalog(doc, make_record, make_evidence):
                 raise ValueError('invalid reported digest')
             selector = f'{prefix}/{number}'
             item = make_record(doc, desc, 'nlpbridge.operation', selector=selector,
-                               inputs=inputs, outputs=outputs, effects=sorted(set(effects)), priority=5)
+                               inputs=inputs, outputs=outputs, effects=sorted(set(effects)), priority=5, allow_unmapped=True)
             if item is None:
                 gaps.append(path + ':unmapped_operation_description')
                 continue
+            if not item['capabilities']:
+                gaps.append(path + ':unmapped_operation_capability')
             item.update(operation_uri=uri, input_fields=input_fields, output_fields=output_fields,
                         input_schema_sha256=input_hash, output_schema_sha256=output_hash,
                         reported_contract_digest=reported, capability_basis='description_inference',

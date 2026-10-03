@@ -11,9 +11,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .query import fold
 
-VERSION = "intent-vocabulary/v2"
+VERSION = "intent-vocabulary/v3"
 INTENT_URI = "search://intent/query"
-QUERY_FIELDS = {"capability", "project", "org", "input", "output", "effect", "limit", "io"}
+QUERY_FIELDS = {"capability", "project", "org", "input", "output", "effect", "limit", "io", "text"}
 # Every group must match. These rules describe capabilities, independently of
 # repository identity. Explicit contracts can add other canonical capability IDs.
 VOCABULARY = {
@@ -68,6 +68,11 @@ def concepts(text):
                   if all(re.search(pattern, normalized) for pattern in spec["groups"]))
 
 
+def lexical_terms(text):
+    """Bounded exact tokens; hyphenated operation identities retain direction."""
+    return tuple(sorted(set(re.findall(r"\w+(?:[.-]\w+)*", fold(text)))))
+
+
 @dataclass
 class IntentQuery:
     capabilities: tuple = ()
@@ -78,12 +83,15 @@ class IntentQuery:
     effect: str = ""
     io: str = "inferred"
     limit: int = 5
+    text: str = ""
     mode: str = "dsl"
 
     def fields(self):
         fields = {"capability": ",".join(self.capabilities), "project": self.project,
                   "org": self.org, "input": self.input, "output": self.output,
                   "effect": self.effect, "limit": str(self.limit)}
+        if self.text:
+            fields["text"] = self.text
         if self.io != "inferred":
             fields["io"] = self.io
         return {k: v for k, v in fields.items() if v not in ("", "*")}
@@ -115,13 +123,14 @@ def uri_fields(text):
 
 
 def compile_intent(text, mode="auto"):
-    max_length = 16000 if isinstance(text, str) and mode != "nl" and "://" in text else 2000
+    is_uri = bool(isinstance(text, str) and mode != "nl"
+                  and re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", text))
+    max_length = 16000 if is_uri else 2000
     if not isinstance(text, str) or not text.strip() or len(text) > max_length:
         raise ValueError(f"Zapytanie intencji musi mieć 1..{max_length} znaków.")
     if mode not in {"auto", "nl", "dsl"}:
         raise ValueError("mode = auto|nl|dsl")
     query = IntentQuery()
-    is_uri = mode != "nl" and "://" in text
     is_dsl = mode == "dsl" or (mode == "auto" and re.match(r"^\s*\w+:", text))
     if is_dsl or is_uri:
         seen = set()
@@ -129,7 +138,7 @@ def compile_intent(text, mode="auto"):
             (token.partition(":")[0], token.partition(":")[2]) for token in shlex.split(text)]
         for key, value in fields:
             if key not in QUERY_FIELDS:
-                raise ValueError("Intent DSL: capability:, project:, org:, input:, output:, effect:, limit:, io:.")
+                raise ValueError("Intent DSL: capability:, project:, org:, input:, output:, effect:, limit:, io:, text:.")
             if key in seen or not value:
                 raise ValueError("Puste lub powtórzone pole: " + key)
             seen.add(key)
@@ -142,6 +151,12 @@ def compile_intent(text, mode="auto"):
                 if not value.isdigit() or not 1 <= int(value) <= 20:
                     raise ValueError("limit = 1..20")
                 query.limit = int(value)
+            elif key == "text":
+                if (len(value) > 300 or not value.strip()
+                        or any(ord(c) < 32 or ord(c) == 127 for c in value)
+                        or not 1 <= len(lexical_terms(value)) <= 16):
+                    raise ValueError("text wymaga 1..16 tokenów, do 300 znaków, bez znaków sterujących.")
+                query.text = value
             elif key == "io":
                 if value not in {"declared", "inferred"}:
                     raise ValueError("io = declared|inferred")
@@ -168,8 +183,8 @@ def compile_intent(text, mode="auto"):
             raise ValueError("Odwrotny kierunek konwersji nie jest wspieraną intencją NL.")
         query.capabilities = tuple(concepts(normalized))
         query.mode = "nl"
-    if not query.capabilities:
-        raise ValueError("Nie rozpoznano wspieranej intencji. Zobacz intent-schema lub podaj capability:.")
+    if not query.capabilities and not query.text:
+        raise ValueError("Nie rozpoznano wspieranej intencji. Zobacz intent-schema lub podaj capability: lub jawne leksykalne text:.")
     return query
 
 
@@ -180,5 +195,8 @@ def intent_schema():
             "uri": {"operation": INTENT_URI, "effects": "none", "compilation_executes": False},
             "io_modes": {"inferred": "Allow declared or vocabulary-inferred I/O (compatible default)",
                          "declared": "Require explicit I/O on the same evidence record"},
-            "semantics": "All requested capabilities and explicit filters must match one evidence record.",
+            "semantics": "All requested capabilities, lexical tokens and explicit filters must match one evidence record.",
+            "lexical": {"field": "text", "max_characters": 300, "max_tokens": 16,
+                        "sources": ["description", "operation_uri"], "equivalence_verified": False,
+                        "grouping": "Distinct operation URIs per project for lexical catalog queries"},
             "nl_scope": "Controlled PL/EN capability descriptions; use DSL for strict constraints."}

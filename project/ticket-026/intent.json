@@ -1,0 +1,87 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-026",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: continue implementing and protected merge. Bounded STARTER-029 slice: preserve structurally admitted NLPBridge operations outside controlled capability vocabulary; add explicit bounded lexical text queries through existing DSL/URI, filters and CLI/HTTP/MCP, with separate retrieval provenance. Do not activate general NL/LLM or claim semantic equivalence.",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-026/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/intent_adapters.py",
+    "src/subactor_search/intent_contracts.py",
+    "src/subactor_search/intent_query.py",
+    "src/subactor_search/intent_search.py",
+    "tests/test_intent_lexical.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "c54a5ec10c9f07d740dbc605187baf9b7c12189a",
+    "targetBranch": "main",
+    "outcome": "All four real example catalog operations are retained and discoverable by bounded explicit lexical queries, retaining exact operation identity and declared I/O filters.",
+    "nonGoals": [
+      "No general NL or model compiler, embeddings, dependencies or runtime execution.",
+      "No producer source revision/stale-report validation or source runtime deployment."
+    ],
+    "complexity": "M",
+    "estimatedMinutes": 55,
+    "budgets": {
+      "maxImplementationFiles": 5,
+      "maxAffectedComponents": 2,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Preserve empty capability lists only for structurally admitted operation contracts; leave existing capability queries unchanged. Add bounded explicit text field with deterministic lexical matching over description and operation URI, same-record filter enforcement and per-operation results for lexical catalog queries.",
+      "components": [
+        {
+          "name": "contract-projection",
+          "paths": [
+            "src/subactor_search/intent_adapters.py",
+            "src/subactor_search/intent_contracts.py"
+          ]
+        },
+        {
+          "name": "intent-query-retrieval",
+          "paths": [
+            "src/subactor_search/intent_query.py",
+            "src/subactor_search/intent_search.py",
+            "tests/test_intent_lexical.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [
+        "Optional text field in read-only intent DSL and URI; explicit lexical evidence metadata."
+      ],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert source change and reindex; no database migration or runtime state ownership transfer."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "PYTHONPATH=src:. python3 -m pytest -q"
+        ],
+        "evidence": "Regression-first retention/retrieval tests; invalid/oversize/duplicate query rejection; filters and capability conjunction; actual catalog canary and CLI/HTTP/MCP parity."
+      }
+    ]
+  }
+}
