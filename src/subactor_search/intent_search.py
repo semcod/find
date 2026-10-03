@@ -26,7 +26,7 @@ def search_intents(db_path, text, mode='auto'):
         for field, value in [('inputs', query.input), ('outputs', query.output), ('effects', query.effect)]:
             if value:
                 # I/O types projected from the vocabulary stay explicitly marked as inferred.
-                paths = [field] if field == 'effects' else [field, 'inferred_' + field]
+                paths = [field] if field == 'effects' or query.io == 'declared' else [field, 'inferred_' + field]
                 sql += ' AND (' + ' OR '.join(
                     f"EXISTS(SELECT 1 FROM json_each(c.body,'$.{path}') WHERE value=?)" for path in paths) + ')'
                 params.extend([value] * len(paths))
@@ -49,7 +49,7 @@ def search_intents(db_path, text, mode='auto'):
             if len(results) >= query.limit:
                 break
         return {'schema': 'subactor.search/intent-result/v1', 'status': 'ok' if results else 'no_evidence',
-                'dsl': query.dsl(), 'query': query.to_dict(), 'results': results,
+                'dsl': query.dsl(), 'uri': query.uri(), 'query': query.to_dict(), 'results': results,
                 'elapsed_ms': round((time.perf_counter() - start) * 1000, 3),
                 'limitations': ['Snapshot of declared capabilities and analyzer reports; runtime behavior is unverified.',
                                 'Controlled PL/EN vocabulary; inferred I/O kinds are labeled separately.',

@@ -1,0 +1,77 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-024",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: continue the accepted reuse/search backlog, implement improvements and publish/merge through independent protected delivery. Bind STARTER-026 and STARTER-030 to this source ticket. Fix bounded PL/EN paraphrases, accept only the registered read-only search://intent/query URI and add declared-only I/O matching without executing URI actions.",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-024/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/intent_query.py",
+    "src/subactor_search/intent_search.py",
+    "tests/test_intent.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "cf9692ee67641121666c97e20113ecafc2c40559",
+    "targetBranch": "main",
+    "outcome": "Validated read-only intent query URI, Polish conversion direction and declared-only I/O matching.",
+    "nonGoals": [
+      "No semantic-v1 model quality claim or URI operation execution."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 40,
+    "budgets": {
+      "maxImplementationFiles": 3,
+      "maxAffectedComponents": 1,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Compile bounded controlled NL and exact read-only query URIs into the existing validated IntentQuery; keep retrieval and execution separate.",
+      "components": [
+        {
+          "name": "intent-search",
+          "paths": [
+            "src/subactor_search/intent_query.py",
+            "src/subactor_search/intent_search.py",
+            "tests/test_intent.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [
+        "Add canonical read-only intent query URI and declared I/O filter."
+      ],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert this bounded parser/retrieval change."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "PYTHONPATH=src:. python3 -m pytest -q"
+        ],
+        "evidence": "77 passed, 1 optional Rust skip, 138 subtests; governance passed."
+      }
+    ]
+  }
+}
