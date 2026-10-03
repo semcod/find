@@ -7,10 +7,13 @@ It is a deterministic semantic projection, not an unrestricted NL compiler.
 import re
 import shlex
 from dataclasses import asdict, dataclass
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .query import fold
 
-VERSION = "intent-vocabulary/v1"
+VERSION = "intent-vocabulary/v2"
+INTENT_URI = "search://intent/query"
+QUERY_FIELDS = {"capability", "project", "org", "input", "output", "effect", "limit", "io"}
 # Every group must match. These rules describe capabilities, independently of
 # repository identity. Explicit contracts can add other canonical capability IDs.
 VOCABULARY = {
@@ -18,7 +21,7 @@ VOCABULARY = {
         "label": "Natural language to structured DSL",
         "groups": [r"\b(natural\s+language|nlp|nl|opis\w*|jezyk\w*\s+natural\w*|business\s+intent)",
                    r"\b(dsl|workflow|deklarac\w*)",
-                   r"\b(compil\w*|translat\w*|transform\w*|convert\w*|generat\w*|przetwarz\w*|przekszt\w*|tlumacz\w*)"],
+                   r"\b(compil\w*|translat\w*|transform\w*|convert\w*|generat\w*|przetwarz\w*|przekszt\w*|(?:prze)?tlumacz\w*|zamien\w*|konwert\w*)"],
         "inputs": ["natural-language"], "outputs": ["dsl"],
     },
     "code-to-schema": {
@@ -73,32 +76,60 @@ class IntentQuery:
     input: str = ""
     output: str = ""
     effect: str = ""
+    io: str = "inferred"
     limit: int = 5
     mode: str = "dsl"
 
-    def dsl(self):
+    def fields(self):
         fields = {"capability": ",".join(self.capabilities), "project": self.project,
                   "org": self.org, "input": self.input, "output": self.output,
                   "effect": self.effect, "limit": str(self.limit)}
-        return " ".join(k + ":" + shlex.quote(v) for k, v in fields.items() if v not in ("", "*"))
+        if self.io != "inferred":
+            fields["io"] = self.io
+        return {k: v for k, v in fields.items() if v not in ("", "*")}
+
+    def dsl(self):
+        return " ".join(k + ":" + shlex.quote(v) for k, v in self.fields().items())
+
+    def uri(self):
+        """Canonical read-only action URI; serialization grants no execution."""
+        return INTENT_URI + "?" + urlencode(self.fields())
 
     def to_dict(self):
         return {"schema": "subactor.search/intent-query/v1", **asdict(self)}
 
 
+def uri_fields(text):
+    # Adopt the exact URI boundary of wellmanifest/nl-uri-dsl-llm at
+    # 0b9f0f11647607b711ad248b978c13f95dbd33e2, not its semantic-v1 runtime.
+    # urllib strips some control characters: reject before it can normalize.
+    if any(ord(c) <= 32 or ord(c) >= 127 for c in text) or "#" in text:
+        raise ValueError("URI wymaga kodowania parametrów i nie dopuszcza fragmentów.")
+    if re.search(r"%(?![0-9A-Fa-f]{2})", text):
+        raise ValueError("Nieprawidłowe kodowanie URI.")
+    parsed = urlsplit(text)
+    if (parsed.scheme, parsed.netloc, parsed.path) != ("search", "intent", "/query"):
+        raise ValueError("Jedyna zarejestrowana operacja: " + INTENT_URI)
+    return parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True,
+                     max_num_fields=len(QUERY_FIELDS), encoding="utf-8", errors="strict")
+
+
 def compile_intent(text, mode="auto"):
-    if not isinstance(text, str) or not text.strip() or len(text) > 2000:
-        raise ValueError("Zapytanie intencji musi mieć 1..2000 znaków.")
+    max_length = 16000 if isinstance(text, str) and mode != "nl" and "://" in text else 2000
+    if not isinstance(text, str) or not text.strip() or len(text) > max_length:
+        raise ValueError(f"Zapytanie intencji musi mieć 1..{max_length} znaków.")
     if mode not in {"auto", "nl", "dsl"}:
         raise ValueError("mode = auto|nl|dsl")
     query = IntentQuery()
+    is_uri = mode != "nl" and "://" in text
     is_dsl = mode == "dsl" or (mode == "auto" and re.match(r"^\s*\w+:", text))
-    if is_dsl:
+    if is_dsl or is_uri:
         seen = set()
-        for token in shlex.split(text):
-            key, sep, value = token.partition(":")
-            if not sep or key not in {"capability", "project", "org", "input", "output", "effect", "limit"}:
-                raise ValueError("Intent DSL: capability:, project:, org:, input:, output:, effect:, limit:.")
+        fields = uri_fields(text) if is_uri else [
+            (token.partition(":")[0], token.partition(":")[2]) for token in shlex.split(text)]
+        for key, value in fields:
+            if key not in QUERY_FIELDS:
+                raise ValueError("Intent DSL: capability:, project:, org:, input:, output:, effect:, limit:, io:.")
             if key in seen or not value:
                 raise ValueError("Puste lub powtórzone pole: " + key)
             seen.add(key)
@@ -111,10 +142,16 @@ def compile_intent(text, mode="auto"):
                 if not value.isdigit() or not 1 <= int(value) <= 20:
                     raise ValueError("limit = 1..20")
                 query.limit = int(value)
+            elif key == "io":
+                if value not in {"declared", "inferred"}:
+                    raise ValueError("io = declared|inferred")
+                query.io = value
             else:
                 if len(value) > 200 or not re.fullmatch(r"[\w.*?/-]+", value):
                     raise ValueError("Nieprawidłowy filtr: " + key)
                 setattr(query, key, value)
+        if is_uri:
+            query.mode = "uri"
     else:
         normalized = fold(text)
         # A broad goal can be recognized; qualifiers that would change its
@@ -127,6 +164,8 @@ def compile_intent(text, mode="auto"):
         if explicit:
             query.project = explicit[0]
             normalized = normalized.replace(fold(explicit[0]), " ")
+        if re.search(r"\b(dsl|workflow)\s+(to|into|na|do)\s+(natural\s+language|jezyk\w*\s+natural\w*|opis\w*)", normalized):
+            raise ValueError("Odwrotny kierunek konwersji nie jest wspieraną intencją NL.")
         query.capabilities = tuple(concepts(normalized))
         query.mode = "nl"
     if not query.capabilities:
@@ -136,7 +175,10 @@ def compile_intent(text, mode="auto"):
 
 def intent_schema():
     return {"schema": "subactor.search/intent-schema/v1", "vocabulary": VERSION,
-            "fields": ["capability", "project", "org", "input", "output", "effect", "limit"],
+            "fields": sorted(QUERY_FIELDS),
             "capabilities": VOCABULARY, "authority": "retrieval_only",
+            "uri": {"operation": INTENT_URI, "effects": "none", "compilation_executes": False},
+            "io_modes": {"inferred": "Allow declared or vocabulary-inferred I/O (compatible default)",
+                         "declared": "Require explicit I/O on the same evidence record"},
             "semantics": "All requested capabilities and explicit filters must match one evidence record.",
             "nl_scope": "Controlled PL/EN capability descriptions; use DSL for strict constraints."}

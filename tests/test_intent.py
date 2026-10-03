@@ -122,6 +122,67 @@ class IntentTests(unittest.TestCase):
         self.assertEqual(query.project, '*')
         self.assertEqual(compile_intent(query.dsl()).capabilities, query.capabilities)
 
+    def test_translation_paraphrases_preserve_capability_and_direction(self):
+        for text in ('Przetłumacz opis na DSL', 'Zamień język naturalny na DSL',
+                     'Konwertuj opis użytkownika do DSL', 'Translate natural language into DSL'):
+            with self.subTest(text=text):
+                self.assertEqual(compile_intent(text).capabilities, ('nl-to-dsl',))
+        for text in ('Przetłumacz DSL na opis', 'Convert DSL to natural language',
+                     'Przetłumacz opis na DSL bez sieci'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                compile_intent(text)
+
+    def test_read_only_uri_roundtrip_and_retrieval(self):
+        query = compile_intent('capability:nl-to-dsl input:natural-language io:declared project:żółć/*')
+        uri = query.uri()
+        self.assertTrue(uri.startswith('search://intent/query?'))
+        decoded = compile_intent(uri)
+        self.assertEqual(decoded.dsl(), query.dsl())
+        self.assertEqual(decoded.project, 'żółć/*')
+        self.assertEqual(decoded.mode, 'uri')
+        wide = compile_intent('capability:nl-to-dsl project:' + 'ż' * 200 + ' org:' + 'ć' * 200)
+        self.assertEqual(compile_intent(wide.uri()).dsl(), wide.dsl())
+        result = search_intents(self.db, 'search://intent/query?capability=nl-to-dsl&limit=1')
+        self.assertEqual(result['results'][0]['project'], 'any-owner/opaque-name')
+        self.assertEqual(result['uri'], 'search://intent/query?capability=nl-to-dsl&limit=1')
+
+    def test_uri_rejects_unregistered_actions_and_invalid_parameters(self):
+        for uri in ('https://intent/query?capability=nl-to-dsl',
+                    'search://intent/delete?capability=nl-to-dsl',
+                    'search://user@intent/query?capability=nl-to-dsl',
+                    'search://intent:80/query?capability=nl-to-dsl',
+                    'search://intent/query?capability=nl-to-dsl#fragment',
+                    'search://intent/query?capability=nl-to-dsl&capability=code-to-schema',
+                    'search://intent/query?capability=nl-to-dsl&execute=true',
+                    'search://intent/query?capability=',
+                    'search://intent/query?capability=nl-to-dsl&limit=0',
+                    'search://intent/query?capability=nl-to-dsl&io=unknown',
+                    'search://intent/query?capability=%ZZ',
+                    'search://intent/query?capability=%FF',
+                    'search://intent/query?capability=nl-to-dsl%0A',
+                    'search://intent/query?capability=nl-to-dsl\n',
+                    'search://intent/query?capability=nl-to-dsl&orphan'):
+            with self.subTest(uri=uri), self.assertRaises(ValueError):
+                compile_intent(uri)
+
+    def test_declared_io_never_admits_vocabulary_inference(self):
+        base = 'capability:nl-to-dsl input:natural-language'
+        self.assertEqual(len(search_intents(self.db, base)['results']), 1)
+        self.assertEqual(search_intents(self.db, base + ' io:declared')['results'], [])
+        # Fixture a producer's explicit I/O. Existing Intract scan rows do not
+        # export it; this test must not pretend that adapter verifies it.
+        db = connect(self.db, write=True)
+        try:
+            row = db.execute('SELECT id,body FROM intent_records LIMIT 1').fetchone()
+            body = json.loads(row['body'])
+            body.update(inputs=['natural-language'], outputs=['dsl'])
+            with db:
+                db.execute('UPDATE intent_records SET body=? WHERE id=?', (json.dumps(body), row['id']))
+        finally:
+            db.close()
+        result = search_intents(self.db, base + ' output:dsl io:declared')
+        self.assertEqual(result['results'][0]['match']['inputs'], ['natural-language'])
+
     def test_incremental_and_scoped_deletion(self):
         self.assertEqual(index_intents(self.db, self.root)['unchanged'], 1)
         other = self.root / 'other' / 'keep'
@@ -188,7 +249,12 @@ class IntentTests(unittest.TestCase):
             index_intents(self.db, root2)
 
     def test_cli_http_mcp_parity(self):
-        query = 'capability:nl-to-dsl'
+        self.assert_interface_parity('capability:nl-to-dsl')
+
+    def test_uri_cli_http_mcp_parity(self):
+        self.assert_interface_parity('search://intent/query?capability=nl-to-dsl&limit=1')
+
+    def assert_interface_parity(self, query):
         output = StringIO()
         with redirect_stdout(output):
             self.assertEqual(main(['--db', str(self.db), 'intent', query, '--json']), 0)
