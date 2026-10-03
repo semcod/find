@@ -1,0 +1,93 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-025",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: continue STARTER-028 and a bounded STARTER-027/030 slice. Index explicitly declared nested JSON artifacts and read-only NLPBridge JSON operation catalogs, with explicit schema I/O kinds, effect/source provenance and strict bounded acquisition. Publish and merge through the independent local Validator.",
+  "workstream": "application",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P1",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-025/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/intent_adapters.py",
+    "src/subactor_search/intent_contracts.py",
+    "src/subactor_search/intent_index.py",
+    "src/subactor_search/intent_sources.py",
+    "tests/test_intent_artifacts.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "87a6df0b2555526eca2c5308d28383de51d82f68",
+    "targetBranch": "main",
+    "outcome": "Repository-local search-intents.json declares bounded extra source paths and NLPBridge catalogs, searchable through the existing validated NL/DSL/URI query boundary with declared I/O and effects.",
+    "nonGoals": [
+      "No target code import/execution, model runtime, recursive filesystem scan, arbitrary schema validation claim or semantic-v1 quality claim.",
+      "Do not change runtime dependencies, producer repositories, deployment policies or other writers artifacts."
+    ],
+    "complexity": "M",
+    "estimatedMinutes": 70,
+    "budgets": {
+      "maxImplementationFiles": 5,
+      "maxAffectedComponents": 2,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Keep existing root sources as defaults. Add a bounded opt-in declaration reader and a read-only projection of NLPBridge JSON catalogs; retain source digest/selector and explicitly distinguish schema type declarations from vocabulary-inferred semantics. Changing configuration invalidates snapshots and removed declarations remove stale records.",
+      "components": [
+        {
+          "name": "intent-acquisition",
+          "paths": [
+            "src/subactor_search/intent_index.py",
+            "src/subactor_search/intent_sources.py"
+          ]
+        },
+        {
+          "name": "read-only-projections",
+          "paths": [
+            "src/subactor_search/intent_adapters.py",
+            "src/subactor_search/intent_contracts.py",
+            "tests/test_intent_artifacts.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [
+        "Optional repository-local search-intents.json v1 configuration."
+      ],
+      "dataChanges": [
+        {
+          "kind": "component-local-state",
+          "component": "intent-acquisition",
+          "description": "Private rebuildable intent index cache gains bounded provenance fields; no SQLite table migration or data ownership transfer."
+        }
+      ],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Remove search-intents.json declarations or revert this change; existing root-source indexing remains available."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "PYTHONPATH=src:. python3 -m pytest -q"
+        ],
+        "evidence": "Meaningful fixtures cover nested sources, format/schema rejection, missing files, path/symlink/size bounds, config invalidation/removal, declared/inferred types and nonexecution."
+      }
+    ]
+  }
+}

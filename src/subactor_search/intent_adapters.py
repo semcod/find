@@ -10,10 +10,11 @@ import re
 from array import array
 from bisect import bisect_left
 
+from .intent_contracts import project_catalog
 from .indexer import redact
 from .intent_query import VOCABULARY, concepts
 
-VERSION = "intent-adapters/v1"
+VERSION = "intent-adapters/v2"
 MAX_RECORDS = 512
 
 
@@ -115,6 +116,7 @@ def adapt(doc):
     """Return records, quality observations and explicit projection gaps."""
     path, body = doc["path"], doc["body"]
     records, quality, gaps = [], [], []
+    basename = path.rsplit("/", 1)[-1]
     if path.lower() == "readme.md":
         # Bound inference to introductory prose, with local context per block.
         # Avoid allowing a mention in a usage example to become a capability.
@@ -132,11 +134,13 @@ def adapt(doc):
         return records[:24], quality, gaps
     if not path.endswith(".json"):
         return records, quality, gaps
+    if doc.get("format") == "nlpbridge-catalog":
+        return project_catalog(doc, projected_description, evidence)
     try:
         data = json.loads(body)
     except (ValueError, RecursionError):
         return [], [], [path + ":invalid_json"]
-    if path == "dsl-manifest.json":
+    if basename == "dsl-manifest.json":
         if not isinstance(data, dict) or data.get("schema") != "wellmanifest.dsl/manifest/v1":
             return [], [], [path + ":unsupported_manifest_schema"]
         if not all(isinstance(data.get(k), str) for k in ("id", "purpose", "domain")):
@@ -153,7 +157,7 @@ def adapt(doc):
             item["mappings"] = [{k: v[k] for k in ("standard", "version", "relation", "uri")
                                  if isinstance(v.get(k), str)} for v in mappings[:30] if isinstance(v, dict)] if isinstance(mappings, list) else []
             records.append(item)
-    elif path.startswith("intract-"):
+    elif basename.startswith("intract-"):
         # The canonical CLI scan rows intentionally have no I/O/effect fields.
         if not isinstance(data, list):
             return [], [], [path + ":expected_intract_scan_rows"]

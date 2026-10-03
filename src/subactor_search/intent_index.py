@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .indexer import discover, safe_file, digest, now, git, extract_profile, redact
 from .intent_adapters import adapt, projected_description, VERSION as ADAPTER_VERSION
 from .intent_query import VERSION as VOCAB_VERSION
+from .intent_sources import declared_sources
 from .storage import connect
 
 SOURCES = ('dsl-manifest.json', 'README.md', 'readme.md', 'pyproject.toml',
@@ -46,9 +47,17 @@ def acquire_intents(item, previous_fingerprint=None):
                 head = git(repo, 'rev-parse', '--verify', 'HEAD', cap=256).decode().strip()
             except ValueError:
                 gaps.append('head_unavailable')
+        extra, configuration, configuration_gaps = declared_sources(repo)
+        gaps.extend(configuration_gaps)
+        sources = {path: {'path': path, 'format': 'auto'} for path in SOURCES}
+        for source in extra:
+            sources[source['path']] = source
         docs, total = [], 0
-        for path in SOURCES:
+        for source in sources.values():
+            path = source['path']
             if not (repo / path).exists() and not (repo / path).is_symlink():
+                if path not in SOURCES:
+                    gaps.append(path + ':missing_source')
                 continue
             if not safe_file(repo, path):
                 gaps.append(path + ':unsafe_path')
@@ -65,10 +74,12 @@ def acquire_intents(item, previous_fingerprint=None):
             except UnicodeError:
                 gaps.append(path + ':invalid_utf8')
                 continue
-            docs.append({'path': path, 'body': body, 'digest': digest(raw)})
-        coverage = {'sources': [{'path': d['path'], 'sha256': d['digest']} for d in docs],
+            docs.append({'path': path, 'body': body, 'digest': digest(raw), 'format': source['format']})
+        coverage = {'sources': [{'path': d['path'], 'sha256': d['digest'], 'format': d['format']} for d in docs],
                     'gaps': gaps, 'bounded': True, 'runtime_verified': False,
-                    'selection': 'fixed root artifact allowlist', 'bytes': total}
+                    'selection': 'fixed root artifact allowlist' if not extra else 'root artifacts plus explicitly declared sources', 'bytes': total}
+        if configuration is not None:
+            coverage['source_configuration'] = configuration
         fingerprint = digest(json.dumps([ADAPTER_VERSION, VOCAB_VERSION, head, coverage], sort_keys=True).encode())
         if fingerprint == previous_fingerprint:
             return {'id': project, 'indexed_at': now(), 'fingerprint': fingerprint, 'unchanged': True}
