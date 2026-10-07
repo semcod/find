@@ -182,3 +182,47 @@ class DeclaredArtifactTests(unittest.TestCase):
         self.assertEqual(self.hits()[0]['match']['outputs'], [])
         self.assertEqual(self.hits('io:declared output:dsl'), [])
         self.assertEqual(len(self.hits('output:dsl')), 1)
+
+    def test_wellmanifest_usermanual_adaptation(self):
+        manual_yaml = (
+            "schema: wellmanifest.usermanual/v1\n"
+            "id: sample:service\n"
+            "name: Sample Service\n"
+            "summary: Automated system metrics collector and exporter daemon.\n"
+            "queries:\n"
+            "  - id: sample.metrics.get\n"
+            "    method: GET\n"
+            "    endpoint: /api/metrics\n"
+            "    description: Retrieve system metrics and node health.\n"
+            "commands:\n"
+            "  - id: sample.metrics.reset\n"
+            "    method: POST\n"
+            "    endpoint: /api/reset\n"
+            "    description: Reset metrics collection counters.\n"
+        )
+        self.write("docs/usermanual.yaml", manual_yaml)
+        index_intents(self.db, self.root)
+        results = search_intents(self.db, "text:metrics")["results"]
+        self.assertTrue(len(results) >= 1)
+        match = results[0]["match"]
+        self.assertIn("metrics", match["description"].lower())
+        self.assertEqual(match["source_schema"], "wellmanifest.usermanual/v1")
+        self.assertIn(match["evidence"]["path"], ("docs/usermanual.yaml", "usermanual.yaml"))
+
+    def test_governance_manifest_adaptation(self):
+        manifest_json = {
+            "schema": "new-project.manifest/v1",
+            "project": {
+                "name": "sample",
+                "description": "Distributed log aggregator and event streamer.",
+                "domain": "telemetry"
+            }
+        }
+        self.write(".governance/manifest.json", manifest_json)
+        index_intents(self.db, self.root)
+        results = search_intents(self.db, "text:aggregator")["results"]
+        self.assertTrue(len(results) >= 1)
+        match = results[0]["match"]
+        self.assertIn("aggregator", match["description"].lower())
+        self.assertEqual(match["source_schema"], "new-project.manifest/v1")
+

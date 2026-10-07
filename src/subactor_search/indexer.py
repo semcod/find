@@ -10,6 +10,10 @@ import subprocess
 import tempfile
 import time
 import tomllib
+try:
+    import yaml
+except ImportError:
+    yaml = None
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -73,6 +77,9 @@ REPORT_PATHS = [
     "code2llm_output/map.toon.yaml", "code2llm_output/context.md",
     ".nlp2dsl/registry/environment.json", ".nlp2dsl/registry/environment.yaml",
     ".nlp2dsl/registry/environment.doql.less",
+    "docs/usermanual.yaml", "usermanual.yaml", "docs/USER_MANUAL.md", "USER_MANUAL.md",
+    ".governance/manifest.json", ".governance/package-manifest.json",
+    "logs.contract.json", "AUTONOMOUS_MERGE.md", "worktree-guard.yaml",
 ]
 TASK_PATH = re.compile(r"project/ticket-[0-9]+/README\.md\Z")
 TASK_STATUS = re.compile(r"(?im)^-\s+\*\*Status\*\*:\s*(IN_PROGRESS|BLOCKED|PLAN)\s*$")
@@ -147,16 +154,19 @@ def redact_batch(texts):
 
 def safe_file(repo, relative):
     rel = Path(relative)
-    allowed_task = TASK_PATH.fullmatch(str(rel))
-    if rel.is_absolute() or ".." in rel.parts or any(
-            x in SKIP and not (x == "project" and allowed_task) for x in rel.parts):
+    rel_str = str(rel)
+    allowed_task = TASK_PATH.fullmatch(rel_str)
+    allowed_report = relative in REPORT_PATHS or rel_str in REPORT_PATHS
+    if rel.is_absolute() or ".." in rel.parts:
         return False
-    if any(x.startswith(".") and x != ".github" for x in rel.parts) and relative not in REPORT_PATHS:
+    if any(x in SKIP and not (x == "project" and allowed_task) and not allowed_report for x in rel.parts):
+        return False
+    if any(x.startswith(".") and x != ".github" for x in rel.parts) and not allowed_report:
         return False
     lower = rel.name.lower()
     if any(x in lower for x in ("credential", "secret", ".min.", "lock.json", ".lock", "ai-codex")):
         return False
-    if lower not in IMPORTANT and rel.suffix.lower() not in TEXT and lower != "go.mod":
+    if lower not in IMPORTANT and rel.suffix.lower() not in TEXT and lower != "go.mod" and not allowed_report:
         return False
     current = repo
     for part in rel.parts:
@@ -229,11 +239,73 @@ def local_files(repo):
 
 
 def extract_profile(project_id, documents, files):
+    standards = set()
+    for p in files:
+        if p.startswith("docs/") or p == "docs":
+            standards.add("docs")
+        if p == "worktree-guard.yaml" or p == ".governance/worktrees.lock.json":
+            standards.add("worktrees")
+        if p in ("AUTONOMOUS_MERGE.md", "docs/AUTONOMOUS_MERGE.md"):
+            standards.add("merge")
+        if p == "logs.contract.json":
+            standards.add("logs")
+        if p in ("docs/usermanual.yaml", "usermanual.yaml", "docs/USER_MANUAL.md", "USER_MANUAL.md"):
+            standards.add("usermanual")
+
     profile = {"name": project_id.split("/", 1)[1], "description": "",
                "languages": sorted({LANGS[Path(p).suffix] for p in files if Path(p).suffix in LANGS}),
-               "dependencies": [], "commands": {}, "facts": []}
+               "dependencies": [], "commands": {}, "facts": [], "standards": sorted(standards)}
     for doc in documents:
         path, text = doc["path"], doc["body"]
+        if path in ("docs/usermanual.yaml", "usermanual.yaml"):
+            try:
+                data = None
+                if yaml is not None:
+                    data = yaml.safe_load(text)
+                elif text.strip().startswith("{"):
+                    data = json.loads(text)
+                if isinstance(data, dict) and data.get("schema") == "wellmanifest.usermanual/v1":
+                    standards.add("usermanual")
+                    if isinstance(data.get("name"), str):
+                        profile["name"] = data["name"]
+                    if isinstance(data.get("summary"), str):
+                        profile["summary"] = data["summary"]
+                        if not profile.get("description"):
+                            profile["description"] = data["summary"]
+                    profile["usermanual"] = {
+                        "id": data.get("id"),
+                        "name": data.get("name"),
+                        "summary": data.get("summary"),
+                        "version": data.get("version"),
+                        "base_url": data.get("base_url"),
+                        "env_count": len(data.get("env_variables", [])) if isinstance(data.get("env_variables"), list) else 0,
+                        "query_count": len(data.get("queries", [])) if isinstance(data.get("queries"), list) else 0,
+                        "command_count": len(data.get("commands", [])) if isinstance(data.get("commands"), list) else 0,
+                    }
+                    profile["facts"].append({"key": "usermanual", "value": data.get("summary", ""), "path": path, "sha256": doc["digest"]})
+            except Exception:
+                profile["facts"].append({"key": "usermanual_parse_error", "path": path})
+
+        if path in (".governance/manifest.json", "manifest.json"):
+            try:
+                data = json.loads(text)
+                if isinstance(data, dict) and data.get("schema") == "new-project.manifest/v1":
+                    standards.add("new-project")
+                    proj = data.get("project", {})
+                    if isinstance(proj, dict):
+                        if isinstance(proj.get("description"), str) and not profile.get("description"):
+                            profile["description"] = proj["description"]
+                        if isinstance(proj.get("domain"), str):
+                            profile["domain"] = proj["domain"]
+                    adoptions = data.get("standardAdoption", {}) or data.get("adoption", {})
+                    if isinstance(adoptions, dict):
+                        for std in ("docs", "logs", "reuse", "usermanual", "merge", "worktrees"):
+                            if std in adoptions:
+                                standards.add(std)
+                    profile["facts"].append({"key": "manifest", "value": data.get("schema", ""), "path": path, "sha256": doc["digest"]})
+            except Exception:
+                pass
+
         if "/" in path:
             continue
         try:
@@ -258,6 +330,7 @@ def extract_profile(project_id, documents, files):
                 profile["readme_excerpt"] = "\n".join(lines[:5])[:1200]
         except (ValueError, TypeError, AttributeError):
             profile["facts"].append({"key": "parse_error", "path": path})
+    profile["standards"] = sorted(standards)
     return profile
 
 

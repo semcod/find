@@ -12,7 +12,8 @@ from .storage import connect
 
 SOURCES = ('dsl-manifest.json', 'README.md', 'readme.md', 'pyproject.toml',
            'package.json', 'project_schema.json', 'schema.json', 'intract-scan.json',
-           'intract-report.json', 'reflex.analysis.json', 'reflex-report.json')
+           'intract-report.json', 'reflex.analysis.json', 'reflex-report.json',
+           'docs/usermanual.yaml', 'usermanual.yaml', '.governance/manifest.json')
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS intent_projects(
  id TEXT PRIMARY KEY, root TEXT NOT NULL, path TEXT NOT NULL, head TEXT,

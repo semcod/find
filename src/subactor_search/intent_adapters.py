@@ -7,6 +7,10 @@ implementation is vendored. Descriptions are declarations, not runtime proof.
 
 import json
 import re
+try:
+    import yaml
+except ImportError:
+    yaml = None
 from array import array
 from bisect import bisect_left
 
@@ -14,7 +18,7 @@ from .intent_contracts import project_catalog
 from .indexer import redact
 from .intent_query import VOCABULARY, concepts
 
-VERSION = "intent-adapters/v3"
+VERSION = "intent-adapters/v4"
 MAX_RECORDS = 512
 
 
@@ -132,6 +136,41 @@ def adapt(doc):
             if item:
                 records.append(item)
         return records[:24], quality, gaps
+    if path.endswith((".yaml", ".yml")) or basename in ("usermanual.yaml", "usermanual.json"):
+        data = None
+        try:
+            if yaml is not None:
+                data = yaml.safe_load(body)
+            elif body.strip().startswith("{"):
+                data = json.loads(body)
+        except Exception:
+            return [], [], [path + ":invalid_yaml"]
+        if isinstance(data, dict) and data.get("schema") == "wellmanifest.usermanual/v1":
+            summary = data.get("summary", "")
+            if isinstance(summary, str) and summary:
+                item = projected_description(doc, summary, "wellmanifest.usermanual/v1", selector="/summary", priority=5, allow_unmapped=True)
+                if item:
+                    records.append(item)
+            for i, q in enumerate(data.get("queries", [])[:MAX_RECORDS]):
+                if isinstance(q, dict) and isinstance(q.get("description"), str):
+                    cap = q.get("id") or concepts(q["description"])
+                    caps = [cap] if isinstance(cap, str) else list(cap)
+                    rec = record(doc, q["description"], source_schema="wellmanifest.usermanual/v1",
+                                 selector=f"/queries/{i}", capabilities=caps, priority=4,
+                                 commands=[q.get("endpoint", "")] if q.get("endpoint") else [])
+                    if rec:
+                        records.append(rec)
+            for i, c in enumerate(data.get("commands", [])[:MAX_RECORDS]):
+                if isinstance(c, dict) and isinstance(c.get("description"), str):
+                    cap = c.get("id") or concepts(c["description"])
+                    caps = [cap] if isinstance(cap, str) else list(cap)
+                    rec = record(doc, c["description"], source_schema="wellmanifest.usermanual/v1",
+                                 selector=f"/commands/{i}", capabilities=caps, priority=4,
+                                 commands=[c.get("endpoint", "")] if c.get("endpoint") else [])
+                    if rec:
+                        records.append(rec)
+            return records[:MAX_RECORDS], quality, gaps
+        return records, quality, gaps
     if not path.endswith(".json"):
         return records, quality, gaps
     if doc.get("format") == "nlpbridge-catalog":
@@ -157,6 +196,17 @@ def adapt(doc):
             item["mappings"] = [{k: v[k] for k in ("standard", "version", "relation", "uri")
                                  if isinstance(v.get(k), str)} for v in mappings[:30] if isinstance(v, dict)] if isinstance(mappings, list) else []
             records.append(item)
+    elif basename == "manifest.json" or path in (".governance/manifest.json", "manifest.json"):
+        if isinstance(data, dict) and data.get("schema") == "new-project.manifest/v1":
+            proj = data.get("project", {})
+            desc = proj.get("description", "") if isinstance(proj, dict) else ""
+            if isinstance(desc, str) and desc:
+                domain = proj.get("domain", "") if isinstance(proj, dict) else ""
+                item = projected_description(doc, desc, "new-project.manifest/v1", selector="/project/description",
+                                             domain=str(domain), priority=4, allow_unmapped=True)
+                if item:
+                    records.append(item)
+            return records, quality, gaps
     elif basename.startswith("intract-"):
         # The canonical CLI scan rows intentionally have no I/O/effect fields.
         if not isinstance(data, list):
