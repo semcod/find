@@ -289,8 +289,10 @@ def extract_profile(project_id, documents, files):
         if path in (".governance/manifest.json", "manifest.json"):
             try:
                 data = json.loads(text)
-                if isinstance(data, dict) and data.get("schema") == "new-project.manifest/v1":
-                    standards.add("new-project")
+                if isinstance(data, dict):
+                    schema = data.get("schema", "")
+                    if "new-project" in schema or "wellmanifest" in schema or path.endswith(".governance/manifest.json") or "$schema" in data:
+                        standards.add("new-project")
                     proj = data.get("project", {})
                     if isinstance(proj, dict):
                         if isinstance(proj.get("description"), str) and not profile.get("description"):
@@ -302,7 +304,7 @@ def extract_profile(project_id, documents, files):
                         for std in ("docs", "logs", "reuse", "usermanual", "merge", "worktrees"):
                             if std in adoptions:
                                 standards.add(std)
-                    profile["facts"].append({"key": "manifest", "value": data.get("schema", ""), "path": path, "sha256": doc["digest"]})
+                    profile["facts"].append({"key": "manifest", "value": schema or "new-project", "path": path, "sha256": doc["digest"]})
             except Exception:
                 pass
 

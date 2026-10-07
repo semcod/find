@@ -226,3 +226,21 @@ class DeclaredArtifactTests(unittest.TestCase):
         self.assertIn("aggregator", match["description"].lower())
         self.assertEqual(match["source_schema"], "new-project.manifest/v1")
 
+    def test_governance_v2_manifest_adaptation(self):
+        manifest_v2 = {
+            "$schema": "./manifest.schema.json",
+            "schema": "new-project.governance/v2",
+            "standard": {"id": "wellmanifest/new-project", "version": "0.20.81"},
+            "project": {
+                "name": "sample-v2",
+                "description": "Reconciliation engine for distributed processes."
+            }
+        }
+        self.write(".governance/manifest.json", manifest_v2)
+        index_intents(self.db, self.root)
+        results = search_intents(self.db, "text:reconciliation")["results"]
+        self.assertTrue(len(results) >= 1)
+        match = results[0]["match"]
+        self.assertEqual(match["source_schema"], "new-project.governance/v2")
+
+

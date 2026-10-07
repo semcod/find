@@ -197,12 +197,13 @@ def adapt(doc):
                                  if isinstance(v.get(k), str)} for v in mappings[:30] if isinstance(v, dict)] if isinstance(mappings, list) else []
             records.append(item)
     elif basename == "manifest.json" or path in (".governance/manifest.json", "manifest.json"):
-        if isinstance(data, dict) and data.get("schema") == "new-project.manifest/v1":
+        if isinstance(data, dict):
+            schema = data.get("schema", "new-project.manifest/v1")
             proj = data.get("project", {})
             desc = proj.get("description", "") if isinstance(proj, dict) else ""
             if isinstance(desc, str) and desc:
                 domain = proj.get("domain", "") if isinstance(proj, dict) else ""
-                item = projected_description(doc, desc, "new-project.manifest/v1", selector="/project/description",
+                item = projected_description(doc, desc, schema, selector="/project/description",
                                              domain=str(domain), priority=4, allow_unmapped=True)
                 if item:
                     records.append(item)
