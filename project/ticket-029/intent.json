@@ -1,0 +1,83 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-029",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: expand governance manifest schema recognition and description extraction in indexer and intent adapters",
+  "workstream": "application",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P2",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-029/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/indexer.py",
+    "src/subactor_search/intent_adapters.py",
+    "tests/test_intent_artifacts.py",
+    "tests/test_search.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "17e17bff0304a055fe2b23e01c8d8f5bcc73b1a2",
+    "targetBranch": "main",
+    "outcome": "Profile extractor and intent adapter support all variants of governance manifest schemas (new-project.governance/v2, wellmanifest.manifest/v1, new-project.manifest/v1).",
+    "nonGoals": [
+      "No execution or import of scanned target code.",
+      "No database schema migration breaking existing sqlite tables."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 25,
+    "budgets": {
+      "maxImplementationFiles": 3,
+      "maxAffectedComponents": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Support new-project.governance/v2, wellmanifest.manifest/v1, and new-project.manifest/v1 schemas in manifest parsing, extracting standard adoption tags and descriptions unconditionally when .governance/manifest.json is present.",
+      "components": [
+        {
+          "name": "indexer",
+          "paths": [
+            "src/subactor_search/indexer.py",
+            "src/subactor_search/intent_adapters.py"
+          ]
+        },
+        {
+          "name": "tests",
+          "paths": [
+            "tests/test_intent_artifacts.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert git worktree."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "pytest tests/test_intent_artifacts.py",
+          "./project/governance-check.sh"
+        ],
+        "evidence": "Intent artifacts test passes with governance/v2 schema."
+      }
+    ]
+  }
+}
