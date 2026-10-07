@@ -1,0 +1,87 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-028",
+  "summary": "SESSION_EXECUTION_AUTHORIZATION: support wellmanifest usermanual and governance manifest in search indexer and intent projections",
+  "workstream": "application",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P2",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-028/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/indexer.py",
+    "src/subactor_search/intent_adapters.py",
+    "src/subactor_search/intent_index.py",
+    "tests/test_intent_artifacts.py",
+    "tests/test_search.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "da73db7dc4095d660fb0f8b320f7248a9e2d37ee",
+    "targetBranch": "main",
+    "outcome": "Search indexer and intent adapter support wellmanifest.usermanual/v1 and new-project.manifest/v1, discovering project purpose and standards across all organizations.",
+    "nonGoals": [
+      "No execution or import of scanned target code.",
+      "No database schema migration breaking existing sqlite tables."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 35,
+    "budgets": {
+      "maxImplementationFiles": 5,
+      "maxAffectedComponents": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Allowlist usermanual and governance manifest in safe acquisition; extract machine-readable summary, usermanual queries/commands and standard adoptions into project profiles and intent records.",
+      "components": [
+        {
+          "name": "indexer-acquisition",
+          "paths": [
+            "src/subactor_search/indexer.py",
+            "src/subactor_search/intent_index.py",
+            "src/subactor_search/intent_adapters.py"
+          ]
+        },
+        {
+          "name": "tests",
+          "paths": [
+            "tests/test_intent_artifacts.py",
+            "tests/test_search.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert source changes in git worktree."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "pytest tests/test_search.py",
+          "pytest tests/test_intent_artifacts.py",
+          "./project/governance-check.sh"
+        ],
+        "evidence": "Search tests and intent artifact tests pass."
+      }
+    ]
+  }
+}
