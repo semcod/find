@@ -102,6 +102,12 @@ def benchmark(db_path, rounds=5):
 
 
 def main(argv=None):
+    try:
+        from .autoupdate import check_for_updates
+        check_for_updates("subactor-search")
+    except Exception:
+        pass
+
     parser = argparse.ArgumentParser(prog="subactor-search")
     parser.add_argument("--db", type=Path, default=default_db())
     commands = parser.add_subparsers(dest="command", required=True)
