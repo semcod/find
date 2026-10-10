@@ -11,10 +11,10 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .query import fold
 
-VERSION = "intent-vocabulary/v4"
+VERSION = "intent-vocabulary/v5"
 INTENT_URI = "search://intent/query"
 PIPELINE_STAGES = {"extract", "validate", "generate", "execute"}
-QUERY_FIELDS = {"capability", "project", "org", "input", "output", "effect", "limit", "io", "text", "domain", "stage"}
+QUERY_FIELDS = {"capability", "project", "org", "input", "output", "effect", "limit", "io", "text", "domain", "stage", "chain", "toolchain"}
 # Every group must match. These rules describe capabilities, independently of
 # repository identity. Explicit contracts can add other canonical capability IDs.
 VOCABULARY = {
@@ -133,6 +133,7 @@ class IntentQuery:
     io: str = "inferred"
     limit: int = 5
     text: str = ""
+    chain: str = ""
     mode: str = "dsl"
 
     def fields(self):
@@ -140,11 +141,23 @@ class IntentQuery:
                   "org": self.org, "domain": self.domain, "stage": self.stage,
                   "input": self.input, "output": self.output,
                   "effect": self.effect, "limit": str(self.limit)}
+        if self.chain:
+            fields["chain"] = self.chain
         if self.text:
             fields["text"] = self.text
         if self.io != "inferred":
             fields["io"] = self.io
         return {k: v for k, v in fields.items() if v not in ("", "*")}
+
+    @property
+    def chain_endpoints(self) -> tuple[str, str] | None:
+        if not self.chain or "->" not in self.chain:
+            return None
+        c_in, _, c_out = self.chain.partition("->")
+        c_in, c_out = c_in.strip(), c_out.strip()
+        if c_in and c_out:
+            return (c_in, c_out)
+        return None
 
     def dsl(self):
         return " ".join(k + ":" + shlex.quote(v) for k, v in self.fields().items())
@@ -188,7 +201,7 @@ def compile_intent(text, mode="auto"):
             (token.partition(":")[0], token.partition(":")[2]) for token in shlex.split(text)]
         for key, value in fields:
             if key not in QUERY_FIELDS:
-                raise ValueError("Intent DSL: capability:, project:, org:, domain:, stage:, input:, output:, effect:, limit:, io:, text:.")
+                raise ValueError("Intent DSL: capability:, project:, org:, domain:, stage:, input:, output:, effect:, limit:, io:, text:, chain:.")
             if key in seen or not value:
                 raise ValueError("Puste lub powtórzone pole: " + key)
             seen.add(key)
@@ -211,6 +224,14 @@ def compile_intent(text, mode="auto"):
                 if "*" not in value and "?" not in value and value not in PIPELINE_STAGES:
                     raise ValueError(f"stage musi być jednym z {sorted(PIPELINE_STAGES)} lub wzorcem glob.")
                 query.stage = value
+            elif key in {"chain", "toolchain"}:
+                if "->" not in value:
+                    raise ValueError(f"{key} wymaga formatu wejscie->wyjscie (np. source-code->documentation)")
+                c_in, _, c_out = value.partition("->")
+                c_in, c_out = c_in.strip(), c_out.strip()
+                if not c_in or not c_out or not re.fullmatch(r"[\w.-]+", c_in) or not re.fullmatch(r"[\w.-]+", c_out):
+                    raise ValueError(f"Nieprawidłowe typy wejścia/wyjścia w {key}: '{value}'")
+                query.chain = f"{c_in}->{c_out}"
             elif key == "io":
                 if value not in {"declared", "inferred"}:
                     raise ValueError("io = declared|inferred")
@@ -235,6 +256,25 @@ def compile_intent(text, mode="auto"):
             normalized = normalized.replace(fold(explicit[0]), " ")
         if re.search(r"\b(dsl|workflow)\s+(to|into|na|do)\s+(natural\s+language|jezyk\w*\s+natural\w*|opis\w*)", normalized):
             raise ValueError("Odwrotny kierunek konwersji nie jest wspieraną intencją NL.")
+        
+        # Natural language chain query extraction
+        chain_match = re.search(
+            r"\b(?:znajdz\w*|pokaz\w*|szukaj\w*|wyszukaj\w*|zbuduj\w*|wygeneruj\w*|stworz\w*|find\w*|get|show|build)?\s*"
+            r"(?:lancuch\w*|potok\w*|toolchain\w*|pipeline\w*|chain\w*)\s+"
+            r"(?:od|z|ze|from)\s+([\w.-]+)\s+(?:do|na|to|into)\s+([\w.-]+)\b",
+            normalized,
+        )
+        if not chain_match:
+            chain_match = re.search(
+                r"\b(?:lancuch\w*|potok\w*|toolchain\w*|pipeline\w*|chain\w*)\s*[:=]?\s*([\w.-]+)\s*(?:->|-->|=>)\s*([\w.-]+)\b",
+                normalized,
+            )
+        if chain_match:
+            c_in = chain_match.group(1).strip()
+            c_out = chain_match.group(2).strip()
+            if c_in and c_out:
+                query.chain = f"{c_in}->{c_out}"
+
         stage_match = re.search(r"\b(?:etap(?:ie|u)?|stadium|faz(?:a|ie|y)|stage)\s*[:=]?\s*(extract|validate|generate|execute|ekstrakcj\w*|walidacj\w*|generow\w*|wykonyw\w*|wykonan\w*)\b", normalized)
         if stage_match:
             s_val = stage_match.group(1)
@@ -248,8 +288,8 @@ def compile_intent(text, mode="auto"):
                 query.stage = "execute"
         query.capabilities = tuple(concepts(normalized))
         query.mode = "nl"
-    if not query.capabilities and not query.text and not query.domain and not query.stage:
-        raise ValueError("Nie rozpoznano wspieranej intencji. Zobacz intent-schema lub podaj capability:, domain:, stage: lub jawne leksykalne text:.")
+    if not query.capabilities and not query.text and not query.domain and not query.stage and not query.chain:
+        raise ValueError("Nie rozpoznano wspieranej intencji. Zobacz intent-schema lub podaj capability:, domain:, stage:, chain: lub jawne leksykalne text:.")
     return query
 
 
@@ -265,4 +305,5 @@ def intent_schema():
             "lexical": {"field": "text", "max_characters": 300, "max_tokens": 16,
                         "sources": ["description", "operation_uri"], "equivalence_verified": False,
                         "grouping": "Distinct operation URIs per project for lexical catalog queries"},
+            "chain": "Find multi-step composition toolchains connecting input to output (e.g. chain:source-code->documentation)",
             "nl_scope": "Controlled PL/EN capability descriptions; use DSL for strict constraints."}

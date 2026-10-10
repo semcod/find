@@ -20,6 +20,7 @@ from subactor_search.intent_search import (
     format_toolchain_mermaid,
     format_toolchain_toon,
     search_intents,
+    simulate_pipeline_execution,
     validate_pipeline_plan,
 )
 from subactor_search.mcp_server import handle_message
@@ -893,6 +894,263 @@ Compile natural language to DSL workflows.
         )
         self.assertEqual(mcp_res["result"]["structuredContent"]["schema"], "subactor.pipeline/plan-validation/v1")
         self.assertTrue(mcp_res["result"]["structuredContent"]["valid"])
+
+    def test_chain_query_dsl_and_nl_compilation(self):
+        # DSL chain: and toolchain:
+        q1 = compile_intent("chain:source-code->documentation")
+        self.assertEqual(q1.chain, "source-code->documentation")
+        self.assertEqual(q1.chain_endpoints, ("source-code", "documentation"))
+        self.assertIn("chain:", q1.dsl())
+        self.assertIn("source-code->documentation", q1.dsl())
+
+        q2 = compile_intent("toolchain:natural-language->dsl")
+        self.assertEqual(q2.chain, "natural-language->dsl")
+        self.assertEqual(q2.chain_endpoints, ("natural-language", "dsl"))
+
+        # NL Polish and English phrases
+        q3 = compile_intent("znajdź łańcuch od natural-language do documentation")
+        self.assertEqual(q3.chain, "natural-language->documentation")
+
+        q4 = compile_intent("pokaz potok z source-code do flowchart")
+        self.assertEqual(q4.chain, "source-code->flowchart")
+
+        q5 = compile_intent("find pipeline from natural-language to dsl")
+        self.assertEqual(q5.chain, "natural-language->dsl")
+
+        q6 = compile_intent("pipeline source-code -> documentation")
+        self.assertEqual(q6.chain, "source-code->documentation")
+
+        q7 = compile_intent("pipeline: source-code -> documentation", mode="nl")
+        self.assertEqual(q7.chain, "source-code->documentation")
+
+        # Invalid syntax tests
+        with self.assertRaises(ValueError):
+            compile_intent("chain:invalid")
+        with self.assertRaises(ValueError):
+            compile_intent("chain:in->")
+        with self.assertRaises(ValueError):
+            compile_intent("chain:->out")
+
+    def test_search_intents_with_embedded_chain(self):
+        repo2 = self.root / "wellmanifest" / "diff-dsl"
+        repo2.mkdir(parents=True, exist_ok=True)
+        manifest2 = {
+            "schema": "wellmanifest.dsl/manifest/v1",
+            "id": "diff-dsl",
+            "purpose": "Compare DSLs and find composition opportunities",
+            "domain": "dsl-analysis",
+            "semantics": {"effectModel": "pure"},
+        }
+        (repo2 / "dsl-manifest.json").write_text(json.dumps(manifest2))
+        index_intents(self.db, self.root)
+
+        res = search_intents(self.db, "chain:natural-language->compatibility-report")
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["retrieval"]["basis"], "toolchain_composition")
+        self.assertIn("toolchain", res)
+        self.assertGreaterEqual(res["toolchain"]["count"], 1)
+        self.assertIn("plan", res)
+        self.assertEqual(res["plan"]["schema"], "subactor.pipeline/plan/v1")
+        self.assertIn("mermaid", res)
+        self.assertTrue(res["mermaid"].startswith("flowchart LR"))
+
+        # Verify format_toon includes TC: line
+        toon_out = format_toolchain_toon(res["toolchain"])
+        self.assertIn("TC[", toon_out)
+        res_toon = format_toolchain_toon(res["toolchain"])
+        self.assertTrue(len(res_toon) > 0)
+
+    def test_simulate_pipeline_execution_dag(self):
+        repo2 = self.root / "wellmanifest" / "diff-dsl"
+        repo2.mkdir(parents=True, exist_ok=True)
+        manifest2 = {
+            "schema": "wellmanifest.dsl/manifest/v1",
+            "id": "diff-dsl",
+            "purpose": "Compare DSLs and find composition opportunities",
+            "domain": "dsl-analysis",
+            "semantics": {"effectModel": "pure"},
+        }
+        (repo2 / "dsl-manifest.json").write_text(json.dumps(manifest2))
+        index_intents(self.db, self.root)
+
+        # 1. Sequential pipeline from search
+        tc_res = find_toolchains(self.db, "natural-language", "compatibility-report", max_depth=2)
+        plan_seq = format_pipeline_plan(tc_res)
+        sim_seq = simulate_pipeline_execution(plan_seq)
+
+        self.assertEqual(sim_seq["schema"], "subactor.pipeline/simulation/v1")
+        self.assertTrue(sim_seq["success"])
+        self.assertEqual(sim_seq["status"], "completed")
+        self.assertEqual(sim_seq["step_count"], 2)
+        self.assertEqual(sim_seq["batch_count"], 2)
+        self.assertEqual(sim_seq["concurrency_factor"], 1.0)
+        self.assertEqual(sim_seq["batches"][0]["level"], 0)
+        self.assertEqual(sim_seq["batches"][1]["level"], 1)
+        self.assertEqual(sim_seq["unresolved_inputs"], [])
+        self.assertIn("compatibility-report", sim_seq["artifacts"])
+
+        # 2. Parallel DAG plan (2 concurrent root steps + 1 joining leaf step)
+        plan_par = {
+            "schema": "subactor.pipeline/plan/v1",
+            "status": "ok",
+            "input": "source-code",
+            "output": "documentation",
+            "steps": [
+                {
+                    "id": "step-1",
+                    "stage": "extract",
+                    "project": "org/ast-extractor",
+                    "inputs": ["source-code"],
+                    "outputs": ["ast"],
+                    "effects": ["read"],
+                    "depends_on": [],
+                },
+                {
+                    "id": "step-2",
+                    "stage": "extract",
+                    "project": "org/comment-extractor",
+                    "inputs": ["source-code"],
+                    "outputs": ["comments"],
+                    "effects": ["read"],
+                    "depends_on": [],
+                },
+                {
+                    "id": "step-3",
+                    "stage": "generate",
+                    "project": "org/doc-generator",
+                    "inputs": ["ast", "comments"],
+                    "outputs": ["documentation"],
+                    "effects": ["pure"],
+                    "depends_on": ["step-1", "step-2"],
+                },
+            ],
+        }
+        sim_par = simulate_pipeline_execution(plan_par)
+        self.assertTrue(sim_par["success"])
+        self.assertEqual(sim_par["step_count"], 3)
+        self.assertEqual(sim_par["batch_count"], 2)
+        self.assertEqual(sim_par["concurrency_factor"], 1.5)
+        # Batch 1 should contain 2 parallel steps
+        self.assertEqual(sim_par["batches"][0]["step_count"], 2)
+        self.assertEqual({s["id"] for s in sim_par["batches"][0]["steps"]}, {"step-1", "step-2"})
+        # Batch 2 should contain the joining step
+        self.assertEqual(sim_par["batches"][1]["step_count"], 1)
+        self.assertEqual(sim_par["batches"][1]["steps"][0]["id"], "step-3")
+        self.assertEqual(sim_par["unresolved_inputs"], [])
+
+        # 3. Unresolved input detection
+        plan_unres = {
+            "schema": "subactor.pipeline/plan/v1",
+            "status": "ok",
+            "input": "source-code",
+            "output": "documentation",
+            "steps": [
+                {
+                    "id": "step-1",
+                    "stage": "generate",
+                    "inputs": ["missing-artifact"],
+                    "outputs": ["documentation"],
+                    "depends_on": [],
+                },
+            ],
+        }
+        sim_unres = simulate_pipeline_execution(plan_unres)
+        self.assertTrue(sim_unres["success"])
+        self.assertEqual(len(sim_unres["unresolved_inputs"]), 1)
+        self.assertEqual(sim_unres["unresolved_inputs"][0]["input"], "missing-artifact")
+
+        # 4. Invalid plan handling
+        sim_err = simulate_pipeline_execution({"schema": "wrong", "status": "error"})
+        self.assertFalse(sim_err["success"])
+        self.assertEqual(sim_err["status"], "validation_failed")
+        self.assertGreater(len(sim_err["errors"]), 0)
+
+    def test_simulate_pipeline_execution_interfaces(self):
+        repo2 = self.root / "wellmanifest" / "diff-dsl"
+        repo2.mkdir(parents=True, exist_ok=True)
+        manifest2 = {
+            "schema": "wellmanifest.dsl/manifest/v1",
+            "id": "diff-dsl",
+            "purpose": "Compare DSLs and find composition opportunities",
+            "domain": "dsl-analysis",
+            "semantics": {"effectModel": "pure"},
+        }
+        (repo2 / "dsl-manifest.json").write_text(json.dumps(manifest2))
+        index_intents(self.db, self.root)
+
+        # CLI: toolchain --simulate
+        out_cli = StringIO()
+        with redirect_stdout(out_cli):
+            code = main(["--db", str(self.db), "toolchain", "-i", "natural-language", "-o", "compatibility-report", "--simulate"])
+            self.assertEqual(code, 0)
+        cli_res = json.loads(out_cli.getvalue())
+        self.assertEqual(cli_res["schema"], "subactor.pipeline/simulation/v1")
+        self.assertTrue(cli_res["success"])
+        self.assertEqual(cli_res["concurrency_factor"], 1.0)
+
+        # CLI: simulate-plan <file>
+        plan_file = self.repo / "test_sim_plan.json"
+        tc_res = find_toolchains(self.db, "natural-language", "compatibility-report", max_depth=2)
+        plan_file.write_text(json.dumps(format_pipeline_plan(tc_res)))
+
+        out_sim = StringIO()
+        with redirect_stdout(out_sim):
+            code = main(["--db", str(self.db), "simulate-plan", str(plan_file)])
+            self.assertEqual(code, 0)
+        sim_file_res = json.loads(out_sim.getvalue())
+        self.assertEqual(sim_file_res["schema"], "subactor.pipeline/simulation/v1")
+        self.assertTrue(sim_file_res["success"])
+
+        # HTTP: GET /pipeline/simulate
+        server = make_server(self.db, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url_get = f"http://127.0.0.1:{server.server_port}/pipeline/simulate?" + urlencode(
+                {"input": "natural-language", "output": "compatibility-report"}
+            )
+            with urlopen(url_get) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body["schema"], "subactor.pipeline/simulation/v1")
+                self.assertTrue(body["success"])
+
+            # HTTP: POST /pipeline/simulate
+            from urllib.request import Request
+            req = Request(
+                f"http://127.0.0.1:{server.server_port}/pipeline/simulate",
+                data=plan_file.read_bytes(),
+                headers={"Content-Type": "application/json", "Host": "127.0.0.1"},
+                method="POST",
+            )
+            with urlopen(req) as resp:
+                self.assertEqual(resp.status, 200)
+                body_post = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(body_post["success"])
+                self.assertEqual(body_post["step_count"], 2)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        # MCP: simulate_pipeline_execution
+        mcp_res = handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 40,
+                "method": "tools/call",
+                "params": {
+                    "name": "simulate_pipeline_execution",
+                    "arguments": {
+                        "plan": format_pipeline_plan(tc_res),
+                    },
+                },
+            },
+            self.db,
+        )
+        self.assertEqual(mcp_res["result"]["structuredContent"]["schema"], "subactor.pipeline/simulation/v1")
+        self.assertTrue(mcp_res["result"]["structuredContent"]["success"])
+
 
 
 

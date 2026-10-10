@@ -16,6 +16,21 @@ def search_intents(db_path, text, mode='auto'):
     try:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='intent_terms'").fetchone():
             raise ValueError('Brak indeksu intencji. Uruchom: subactor-search index-intents')
+        
+        toolchain_result = None
+        plan_result = None
+        mermaid_result = None
+        if query.chain_endpoints:
+            c_in, c_out = query.chain_endpoints
+            tc_res = find_toolchains(
+                db_path, c_in, c_out, limit=query.limit,
+                stage=query.stage or None, max_effect=query.effect or None,
+            )
+            toolchain_result = tc_res
+            if tc_res.get("count", 0) > 0:
+                plan_result = format_pipeline_plan(tc_res)
+                mermaid_result = format_toolchain_mermaid(tc_res)
+
         terms = lexical_terms(query.text)
         if terms:
             def lexical_match(body):
@@ -36,9 +51,21 @@ def search_intents(db_path, text, mode='auto'):
         ) SELECT c.body,c.priority,p.* FROM matched m JOIN intent_records c ON c.id=m.id
           JOIN intent_projects p ON p.id=c.project WHERE 1=1'''
         if not query.capabilities:
-            sql = '''SELECT c.body,c.priority,p.* FROM intent_records c
-              JOIN intent_projects p ON p.id=c.project WHERE c.project GLOB ? AND c.project GLOB ?'''
-            params = [query.project, query.org + '/*']
+            if query.chain_endpoints and not terms and not query.domain and not query.stage:
+                tc_projects = list(dict.fromkeys(s["project"] for tc in (toolchain_result.get("toolchains") or []) for s in tc.get("steps", [])))
+                if tc_projects:
+                    in_placeholders = ','.join('?' for _ in tc_projects)
+                    sql = f'''SELECT c.body,c.priority,p.* FROM intent_records c
+                      JOIN intent_projects p ON p.id=c.project WHERE c.project IN ({in_placeholders})'''
+                    params = list(tc_projects)
+                else:
+                    sql = '''SELECT c.body,c.priority,p.* FROM intent_records c
+                      JOIN intent_projects p ON p.id=c.project WHERE 1=0'''
+                    params = []
+            else:
+                sql = '''SELECT c.body,c.priority,p.* FROM intent_records c
+                  JOIN intent_projects p ON p.id=c.project WHERE c.project GLOB ? AND c.project GLOB ?'''
+                params = [query.project, query.org + '/*']
         if terms:
             sql += ' AND intent_lexical_match(c.body)=1'
         if query.domain:
@@ -73,16 +100,43 @@ def search_intents(db_path, text, mode='auto'):
                             'coverage': json.loads(row['coverage']), 'quality': quality})
             if len(results) >= query.limit:
                 break
-        return {'schema': 'subactor.search/intent-result/v1', 'status': 'ok' if results else 'no_evidence',
-                'retrieval': {'basis': ('capability_and_lexical_tokens' if query.capabilities else 'lexical_tokens')
-                              if terms else ('capability_conjunction' if query.capabilities else ('stage_filter' if query.stage else 'domain_filter')),
-                              'terms': list(terms), 'semantic_equivalence_verified': False},
-                'dsl': query.dsl(), 'uri': query.uri(), 'query': query.to_dict(), 'results': results,
-                'elapsed_ms': round((time.perf_counter() - start) * 1000, 3),
-                'limitations': ['Snapshot of declared capabilities and analyzer reports; runtime behavior is unverified.',
-                                'Controlled PL/EN vocabulary; inferred I/O kinds are labeled separately.',
-                                'Lexical matches are exact normalized tokens, not paraphrase or conversion-direction proof.',
-                                'Reflex events are advisory and do not affect ranking.']}
+        
+        basis = (
+            'toolchain_composition'
+            if (query.chain_endpoints and not query.capabilities and not terms)
+            else (
+                ('capability_and_lexical_tokens' if query.capabilities else 'lexical_tokens')
+                if terms
+                else ('capability_conjunction' if query.capabilities else ('stage_filter' if query.stage else 'domain_filter'))
+            )
+        )
+        ret = {
+            'schema': 'subactor.search/intent-result/v1',
+            'status': 'ok' if (results or (toolchain_result and toolchain_result.get("count", 0) > 0)) else 'no_evidence',
+            'retrieval': {
+                'basis': basis,
+                'terms': list(terms),
+                'semantic_equivalence_verified': False,
+            },
+            'dsl': query.dsl(),
+            'uri': query.uri(),
+            'query': query.to_dict(),
+            'results': results,
+            'elapsed_ms': round((time.perf_counter() - start) * 1000, 3),
+            'limitations': [
+                'Snapshot of declared capabilities and analyzer reports; runtime behavior is unverified.',
+                'Controlled PL/EN vocabulary; inferred I/O kinds are labeled separately.',
+                'Lexical matches are exact normalized tokens, not paraphrase or conversion-direction proof.',
+                'Reflex events are advisory and do not affect ranking.',
+            ],
+        }
+        if toolchain_result is not None:
+            ret['toolchain'] = toolchain_result
+            if plan_result is not None:
+                ret['plan'] = plan_result
+            if mermaid_result is not None:
+                ret['mermaid'] = mermaid_result
+        return ret
     finally:
         db.close()
 
@@ -94,6 +148,9 @@ def format_toon(result: dict) -> str:
     lines = [f"# toon: subactor.search/intent-result/v1 | status: {status} | count: {len(results)}"]
     if result.get("dsl"):
         lines.append(f"Q: {result['dsl']}")
+    if result.get("toolchain"):
+        tc = result["toolchain"]
+        lines.append(f"TC: {tc.get('input')} -> {tc.get('output')} (count: {tc.get('count', 0)})")
     lines.append(f"R[{len(results)}]:")
     for hit in results:
         m = hit.get("match", {})
@@ -638,4 +695,139 @@ def validate_pipeline_plan(plan: dict) -> dict:
         "plan_input": plan.get("input", ""),
         "plan_output": plan.get("output", ""),
     }
+
+
+def simulate_pipeline_execution(plan: dict) -> dict:
+    """Simulate pipeline execution DAG order, concurrency batches and artifact dataflow.
+
+    Returns a structured simulation report under schema subactor.pipeline/simulation/v1.
+    """
+    start = time.perf_counter()
+    val = validate_pipeline_plan(plan)
+    if not val.get("valid"):
+        return {
+            "schema": "subactor.pipeline/simulation/v1",
+            "status": "validation_failed",
+            "success": False,
+            "input": plan.get("input", "") if isinstance(plan, dict) else "",
+            "output": plan.get("output", "") if isinstance(plan, dict) else "",
+            "errors": val.get("errors", []),
+            "warnings": val.get("warnings", []),
+            "step_count": val.get("step_count", 0),
+            "batch_count": 0,
+            "concurrency_factor": 1.0,
+            "stages": val.get("stages", []),
+            "peak_effect": val.get("peak_effect", "unknown"),
+            "batches": [],
+            "artifacts": [],
+            "unresolved_inputs": [],
+            "elapsed_ms": round((time.perf_counter() - start) * 1000, 3),
+        }
+
+    steps = plan.get("steps", [])
+    step_by_id = {s.get("id") or s.get("step_id"): s for s in steps}
+
+    # Topological level computation for DAG parallel batches
+    levels = {}
+
+    def get_level(s_id):
+        if s_id in levels:
+            return levels[s_id]
+        deps = step_by_id[s_id].get("depends_on", [])
+        if not deps:
+            lvl = 0
+        else:
+            lvl = max(get_level(d) for d in deps) + 1
+        levels[s_id] = lvl
+        return lvl
+
+    for s_id in step_by_id:
+        get_level(s_id)
+
+    max_level = max(levels.values()) if levels else 0
+    level_to_steps = {}
+    for s_id, s in step_by_id.items():
+        lvl = levels[s_id]
+        level_to_steps.setdefault(lvl, []).append(s)
+
+    # Simulate execution batch by batch and trace artifacts
+    plan_in = plan.get("input", "")
+    available_artifacts = set()
+    if plan_in:
+        available_artifacts.add(plan_in.lower())
+
+    all_artifacts_seen = set(available_artifacts)
+    unresolved_inputs = []
+    batches = []
+
+    for lvl in range(max_level + 1):
+        b_steps = level_to_steps.get(lvl, [])
+        # Sort steps stably by order / id
+        b_steps.sort(key=lambda s: (s.get("order", 0), s.get("id") or s.get("step_id", "")))
+
+        step_summaries = []
+        new_outputs_this_batch = set()
+
+        for s in b_steps:
+            s_id = s.get("id") or s.get("step_id")
+            ins = s.get("inputs", [])
+            outs = s.get("outputs", [])
+
+            # Check input resolution against available artifacts
+            for in_t in ins:
+                in_low = in_t.lower()
+                matched = any(
+                    fnmatch(avail, in_low) or fnmatch(in_low, avail)
+                    for avail in available_artifacts
+                )
+                if not matched:
+                    unresolved_inputs.append({"step_id": s_id, "input": in_t, "batch": lvl + 1})
+
+            for out_t in outs:
+                new_outputs_this_batch.add(out_t.lower())
+                all_artifacts_seen.add(out_t.lower())
+
+            step_summaries.append({
+                "id": s_id,
+                "project": s.get("project", ""),
+                "stage": s.get("stage", "extract"),
+                "capabilities": s.get("capabilities", []),
+                "inputs": ins,
+                "outputs": outs,
+                "effects": s.get("effects", []),
+                "depends_on": s.get("depends_on", []),
+            })
+
+        # Outputs become available for downstream steps after this batch finishes
+        available_artifacts.update(new_outputs_this_batch)
+
+        batches.append({
+            "batch": lvl + 1,
+            "level": lvl,
+            "step_count": len(b_steps),
+            "steps": step_summaries,
+        })
+
+    step_count = len(steps)
+    batch_count = len(batches)
+    concurrency_factor = round(step_count / batch_count, 2) if batch_count > 0 else 1.0
+
+    return {
+        "schema": "subactor.pipeline/simulation/v1",
+        "status": "completed",
+        "success": True,
+        "input": plan.get("input", ""),
+        "output": plan.get("output", ""),
+        "step_count": step_count,
+        "batch_count": batch_count,
+        "concurrency_factor": concurrency_factor,
+        "peak_effect": val.get("peak_effect", "pure"),
+        "stages": val.get("stages", []),
+        "batches": batches,
+        "artifacts": sorted(all_artifacts_seen),
+        "unresolved_inputs": unresolved_inputs,
+        "warnings": val.get("warnings", []),
+        "elapsed_ms": round((time.perf_counter() - start) * 1000, 3),
+    }
+
 
