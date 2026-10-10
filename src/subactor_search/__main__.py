@@ -11,10 +11,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from .intent_index import index_intents
 from .intent_query import intent_schema
-from .intent_search import search_intents
+from .intent_search import format_toon as format_intent_toon, search_intents
 from .indexer import index_fleet
 from .mcp_server import run_stdio
-from .search import ask, projects, status
+from .search import ask, format_toon as format_ask_toon, projects, status
 from .storage import default_db
 
 
@@ -39,12 +39,21 @@ def make_server(db_path, host="127.0.0.1", port=8766):
             try:
                 values = parse_qs(url.query, max_num_fields=10)
                 get = lambda key, default="": values.get(key, [default])[0]
+                fmt = get("format", "json")
+                if fmt not in {"json", "toon"}:
+                    raise ValueError("format = json|toon")
                 if url.path == "/health":
                     result = status(db_path)
                 elif url.path == "/search":
                     result = ask(db_path, get("q"), get("mode", "auto"))
+                    if fmt == "toon":
+                        self.reply(200, format_ask_toon(result), content_type="text/plain; charset=utf-8")
+                        return
                 elif url.path == "/intent":
                     result = search_intents(db_path, get("q"), get("mode", "auto"))
+                    if fmt == "toon":
+                        self.reply(200, format_intent_toon(result), content_type="text/plain; charset=utf-8")
+                        return
                 elif url.path == "/intent/schema":
                     result = intent_schema()
                 elif url.path == "/projects":
@@ -58,10 +67,13 @@ def make_server(db_path, host="127.0.0.1", port=8766):
             except Exception:
                 self.reply(500, {"error": "search_unavailable"})
 
-        def reply(self, code, value):
-            raw = json.dumps(value, ensure_ascii=False).encode()
+        def reply(self, code, value, content_type="application/json; charset=utf-8"):
+            if isinstance(value, str):
+                raw = value.encode("utf-8")
+            else:
+                raw = json.dumps(value, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -121,6 +133,7 @@ def main(argv=None):
     search.add_argument("query")
     search.add_argument("--mode", choices=["auto", "dsl", "nl"], default="auto")
     search.add_argument("--json", action="store_true")
+    search.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
     intent_index = commands.add_parser("index-intents", help="Refresh bounded capability projections")
     intent_index.add_argument("--root", type=Path, default=Path.home() / "github")
     intent_index.add_argument("--org", action="append", default=[])
@@ -129,6 +142,7 @@ def main(argv=None):
     intent.add_argument("query")
     intent.add_argument("--mode", choices=["auto", "dsl", "nl"], default="auto")
     intent.add_argument("--json", action="store_true")
+    intent.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
     commands.add_parser("intent-schema", help="Show supported concepts, filters and interpretation limits")
     listing = commands.add_parser("projects", help="Machine-readable project map")
     listing.add_argument("--pattern", default="*")
@@ -149,6 +163,9 @@ def main(argv=None):
                                  args.workers, progress)
         elif args.command == "ask":
             result = ask(args.db, args.query, args.mode)
+            if args.toon:
+                print(format_ask_toon(result))
+                return 0
             if not args.json:
                 print(result["answer"])
                 print(f'\nDSL: {result["dsl"]}\nCzas: {result["elapsed_ms"]} ms')
@@ -160,6 +177,9 @@ def main(argv=None):
             result = intent_schema()
         elif args.command == "intent":
             result = search_intents(args.db, args.query, args.mode)
+            if args.toon:
+                print(format_intent_toon(result))
+                return 0
             if not args.json:
                 print(f'DSL: {result["dsl"]}\nCzas: {result["elapsed_ms"]} ms')
                 for hit in result["results"]:

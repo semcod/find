@@ -13,8 +13,8 @@ import sys
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from .search import ask, projects, status
-from .intent_search import search_intents
+from .search import ask, format_toon as format_ask_toon, projects, status
+from .intent_search import format_toon as format_intent_toon, search_intents
 from .intent_query import intent_schema
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2024-11-05")
@@ -39,6 +39,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
                     "maxLength": 2000,
                 },
                 "mode": {"type": "string", "enum": ["auto", "dsl", "nl"]},
+                "format": {"type": "string", "enum": ["json", "toon"]},
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -103,13 +104,16 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
         raise LookupError("tool_not_found")
 
     if name in {"search_projects", "search_intents"}:
-        args = _arguments(arguments, frozenset({"query", "mode"}))
+        args = _arguments(arguments, frozenset({"query", "mode", "format"}))
         query = args.get("query")
         if not isinstance(query, str) or not query.strip() or len(query) > 2000:
             raise ValueError("query_must_be_1_to_2000_characters")
         mode = args.get("mode", "auto")
         if mode not in {"auto", "dsl", "nl"}:
             raise ValueError("mode_must_be_auto_dsl_or_nl")
+        fmt = args.get("format", "json")
+        if fmt not in {"json", "toon"}:
+            raise ValueError("format_must_be_json_or_toon")
         return (search_intents if name == "search_intents" else ask)(db_path, query, mode)
 
     if name == "list_projects":
@@ -145,8 +149,13 @@ def _tool_response(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             "structuredContent": payload,
             "isError": True,
         }
+    fmt = arguments.get("format", "json") if isinstance(arguments, dict) else "json"
+    if fmt == "toon" and name in {"search_projects", "search_intents"}:
+        text_content = format_intent_toon(payload) if name == "search_intents" else format_ask_toon(payload)
+    else:
+        text_content = json.dumps(payload, ensure_ascii=False)
     return {
-        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+        "content": [{"type": "text", "text": text_content}],
         "structuredContent": payload,
     }
 

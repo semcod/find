@@ -321,3 +321,65 @@ Compile natural language to DSL workflows.
         self.assertEqual(match['source_schema'], 'sumd.declaration')
         self.assertEqual(match['evidence']['path'], 'SUMD.md')
         self.assertIn('natural language', match['evidence']['excerpt'].lower())
+
+    def test_expanded_vocabulary_concepts_and_paraphrases(self):
+        cases = [
+            ('Generuj polecenia powłoki z opisu', ('nl-to-cmd',)),
+            ('Transform natural language into shell commands', ('nl-to-cmd',)),
+            ('Przetwarzanie opisu na URI akcji', ('nl-to-uri',)),
+            ('Translate natural language into action uri', ('nl-to-uri',)),
+            ('Analiza i orkiestracja potoków', ('pipeline-analysis',)),
+            ('Analyze and compose processing pipelines', ('pipeline-analysis',)),
+            ('Wizualizacja przepływu i diagram mermaid z kodu', ('code-to-flow',)),
+            ('Extract flowchart and execution flow from code', ('code-to-flow',)),
+            ('Wyszukiwanie projektów w indeksie semantycznym', ('semantic-retrieval',)),
+            ('Semantic retrieval of codebase and projects', ('semantic-retrieval',)),
+        ]
+        for query_text, expected_caps in cases:
+            with self.subTest(query=query_text):
+                query = compile_intent(query_text)
+                self.assertEqual(query.capabilities, expected_caps)
+
+    def test_toon_serialization_and_interfaces(self):
+        from subactor_search.intent_search import format_toon
+
+        res = search_intents(self.db, 'capability:nl-to-dsl')
+        toon = format_toon(res)
+        self.assertTrue(toon.startswith('# toon: subactor.search/intent-result/v1'))
+        self.assertIn('count: 1', toon)
+        self.assertIn('Q: capability:nl-to-dsl', toon)
+        self.assertIn('R[1]:', toon)
+        self.assertIn('P: any-owner/opaque-name', toon)
+        self.assertIn('C: nl-to-dsl', toon)
+        self.assertIn('E: dsl-manifest.json#L', toon)
+
+        # CLI --toon flag
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(['--db', str(self.db), 'intent', 'capability:nl-to-dsl', '--toon']), 0)
+        self.assertIn('# toon: subactor.search/intent-result/v1', output.getvalue())
+
+        # HTTP format=toon
+        server = make_server(self.db, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f'http://127.0.0.1:{server.server_port}/intent?' + urlencode({'q': 'capability:nl-to-dsl', 'format': 'toon'})
+            with urlopen(url) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn('text/plain', response.headers.get('Content-Type'))
+                body = response.read().decode('utf-8')
+                self.assertIn('# toon: subactor.search/intent-result/v1', body)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        # MCP format="toon"
+        mcp_res = handle_message({
+            'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+            'params': {'name': 'search_intents', 'arguments': {'query': 'capability:nl-to-dsl', 'format': 'toon'}}
+        }, self.db)
+        self.assertIn('# toon: subactor.search/intent-result/v1', mcp_res['result']['content'][0]['text'])
+        self.assertEqual(mcp_res['result']['structuredContent']['status'], 'ok')
+
