@@ -120,6 +120,8 @@ EFFECT_LEVELS = {
     "effects": 3,
     "system-effects": 4,
 }
+EFFECT_NAMES = {0: "pure", 1: "read", 2: "write", 3: "controlled-effects", 4: "system-effects"}
+STAGE_ORDER = {"extract": 1, "validate": 2, "generate": 3, "execute": 4}
 
 
 def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10, via=None, stage=None, max_effect=None):
@@ -428,5 +430,212 @@ def format_pipeline_plan(result: dict, index: int = 0) -> dict:
         "length": tc.get("length", len(steps)),
         "stages": tc.get("stages", []),
         "steps": steps,
+    }
+
+
+def validate_pipeline_plan(plan: dict) -> dict:
+    """Validate pipeline plan topology, dependencies, type continuity and effects.
+
+    Returns a structured validation result under schema subactor.pipeline/plan-validation/v1.
+    """
+    if not isinstance(plan, dict):
+        return {
+            "schema": "subactor.pipeline/plan-validation/v1",
+            "valid": False,
+            "status": "invalid",
+            "errors": ["Plan musi być obiektem JSON"],
+            "warnings": [],
+            "step_count": 0,
+            "stages": [],
+            "peak_effect": "unknown",
+            "plan_input": "",
+            "plan_output": "",
+        }
+
+    errors = []
+    warnings = []
+
+    expected_schema = "subactor.pipeline/plan/v1"
+    plan_schema = plan.get("schema")
+    if plan_schema != expected_schema:
+        errors.append(f"Nieobsługiwany schemat: oczekiwano '{expected_schema}', otrzymano '{plan_schema}'")
+
+    plan_status = plan.get("status")
+    if plan_status != "ok":
+        errors.append(f"Status planu to '{plan_status}', oczekiwano 'ok'")
+
+    steps = plan.get("steps")
+    if not isinstance(steps, list):
+        errors.append("Brak listy kroków ('steps') w planie")
+        return {
+            "schema": "subactor.pipeline/plan-validation/v1",
+            "valid": False,
+            "status": "invalid",
+            "errors": errors,
+            "warnings": warnings,
+            "step_count": 0,
+            "stages": [],
+            "peak_effect": "unknown",
+            "plan_input": plan.get("input", ""),
+            "plan_output": plan.get("output", ""),
+        }
+
+    if len(steps) == 0:
+        errors.append("Plan nie zawiera żadnych kroków")
+        return {
+            "schema": "subactor.pipeline/plan-validation/v1",
+            "valid": False,
+            "status": "invalid",
+            "errors": errors,
+            "warnings": warnings,
+            "step_count": 0,
+            "stages": [],
+            "peak_effect": "pure",
+            "plan_input": plan.get("input", ""),
+            "plan_output": plan.get("output", ""),
+        }
+
+    # Step ID tracking
+    step_by_id = {}
+    for i, s in enumerate(steps, 1):
+        if not isinstance(s, dict):
+            errors.append(f"Krok #{i} nie jest obiektem JSON")
+            continue
+        s_id = s.get("id") or s.get("step_id")
+        if not s_id:
+            errors.append(f"Krok #{i} nie posiada identyfikatora ('id' lub 'step_id')")
+            continue
+        if s_id in step_by_id:
+            errors.append(f"Zduplikowany identyfikator kroku: '{s_id}'")
+        step_by_id[s_id] = s
+
+    # Dependency graph & cycles
+    adj = {}
+    children = {s_id: [] for s_id in step_by_id}
+
+    for s_id, s in step_by_id.items():
+        deps = s.get("depends_on", [])
+        if not isinstance(deps, list):
+            errors.append(f"Krok '{s_id}': pole 'depends_on' musi być listą")
+            continue
+        valid_deps = []
+        for d in deps:
+            if d == s_id:
+                errors.append(f"Krok '{s_id}' zależy od samego siebie (pętla)")
+            elif d not in step_by_id:
+                errors.append(f"Krok '{s_id}' zależy od niezdefiniowanego kroku '{d}'")
+            else:
+                valid_deps.append(d)
+                children[d].append(s_id)
+        adj[s_id] = valid_deps
+
+    # Cycle detection via DFS
+    visited = {}  # 0: unvisited, 1: visiting (in stack), 2: visited
+    has_cycle = False
+    cycle_nodes = []
+
+    def dfs(node, path):
+        nonlocal has_cycle
+        visited[node] = 1
+        path.append(node)
+        for dep in adj.get(node, []):
+            if visited.get(dep, 0) == 1:
+                has_cycle = True
+                cycle_idx = path.index(dep)
+                cycle_nodes.append(" -> ".join(path[cycle_idx:] + [dep]))
+            elif visited.get(dep, 0) == 0:
+                dfs(dep, path)
+        path.pop()
+        visited[node] = 2
+
+    for s_id in step_by_id:
+        if visited.get(s_id, 0) == 0:
+            dfs(s_id, [])
+
+    if has_cycle:
+        for c in cycle_nodes:
+            errors.append(f"Wykryto cykliczną zależność w planie: {c}")
+
+    # Stage sequencing & Effect analysis
+    def get_step_effect_level(effects):
+        if not effects:
+            return 0
+        return max(EFFECT_LEVELS.get(str(e).lower(), 3) for e in effects)
+
+    max_effect_found = 0
+    stages_seen = []
+
+    for s_id, s in step_by_id.items():
+        st = s.get("stage", "extract")
+        stages_seen.append(st)
+        eff_lvl = get_step_effect_level(s.get("effects", []))
+        if eff_lvl > max_effect_found:
+            max_effect_found = eff_lvl
+        if eff_lvl >= 4:
+            warnings.append(f"Krok '{s_id}' ({s.get('project', '')}) posiada wysoki poziom uprawnień: system-effects")
+
+        # Stage regressions relative to dependencies
+        st_order = STAGE_ORDER.get(st.lower(), 2)
+        for dep_id in adj.get(s_id, []):
+            dep_step = step_by_id[dep_id]
+            dep_st = dep_step.get("stage", "extract")
+            dep_order = STAGE_ORDER.get(dep_st.lower(), 2)
+            if st_order < dep_order:
+                warnings.append(
+                    f"Regresja etapu: krok '{s_id}' [{st}] wykonuje się po kroku '{dep_id}' [{dep_st}]"
+                )
+
+            # Data continuity
+            dep_outs = dep_step.get("outputs", [])
+            s_ins = s.get("inputs", [])
+            if dep_outs and s_ins:
+                type_connected = any(
+                    any(fnmatch(out_t.lower(), in_t.lower()) or fnmatch(in_t.lower(), out_t.lower())
+                        for in_t in s_ins)
+                    for out_t in dep_outs
+                )
+                if not type_connected:
+                    warnings.append(
+                        f"Niezgodność typów danych: wyjścia '{dep_id}' ({','.join(dep_outs)}) "
+                        f"nie pasują do wejść '{s_id}' ({','.join(s_ins)})"
+                    )
+
+    # Global input / output connection check
+    plan_in = plan.get("input")
+    plan_out = plan.get("output")
+    root_steps = [s for s_id, s in step_by_id.items() if not adj.get(s_id)]
+    leaf_steps = [s for s_id, s in step_by_id.items() if not children.get(s_id)]
+
+    if plan_in and root_steps:
+        root_accepts = any(
+            any(fnmatch(i.lower(), plan_in.lower()) for i in s.get("inputs", []))
+            for s in root_steps
+        )
+        if not root_accepts:
+            warnings.append(f"Żaden krok początkowy nie przyjmuje wejścia planu: '{plan_in}'")
+
+    if plan_out and leaf_steps:
+        leaf_produces = any(
+            any(fnmatch(o.lower(), plan_out.lower()) for o in s.get("outputs", []))
+            for s in leaf_steps
+        )
+        if not leaf_produces:
+            warnings.append(f"Żaden krok końcowy nie generuje oczekiwanego wyjścia planu: '{plan_out}'")
+
+    unique_stages = list(dict.fromkeys(stages_seen))
+    peak_effect_str = EFFECT_NAMES.get(max_effect_found, "controlled-effects")
+
+    is_valid = len(errors) == 0
+    return {
+        "schema": "subactor.pipeline/plan-validation/v1",
+        "valid": is_valid,
+        "status": "valid" if is_valid else "invalid",
+        "errors": errors,
+        "warnings": warnings,
+        "step_count": len(steps),
+        "stages": unique_stages,
+        "peak_effect": peak_effect_str,
+        "plan_input": plan.get("input", ""),
+        "plan_output": plan.get("output", ""),
     }
 

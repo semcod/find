@@ -20,6 +20,7 @@ from subactor_search.intent_search import (
     format_toolchain_mermaid,
     format_toolchain_toon,
     search_intents,
+    validate_pipeline_plan,
 )
 from subactor_search.mcp_server import handle_message
 from subactor_search.storage import connect
@@ -726,5 +727,172 @@ Compile natural language to DSL workflows.
         )
         self.assertEqual(mcp_plan["result"]["structuredContent"]["schema"], "subactor.pipeline/plan/v1")
         self.assertEqual(len(mcp_plan["result"]["structuredContent"]["steps"]), 2)
+
+    def test_validate_pipeline_plan(self):
+        repo2 = self.root / "wellmanifest" / "diff-dsl"
+        repo2.mkdir(parents=True, exist_ok=True)
+        manifest2 = {
+            "schema": "wellmanifest.dsl/manifest/v1",
+            "id": "diff-dsl",
+            "purpose": "Compare DSLs and find composition opportunities",
+            "domain": "dsl-analysis",
+            "semantics": {"effectModel": "pure"},
+        }
+        (repo2 / "dsl-manifest.json").write_text(json.dumps(manifest2))
+        index_intents(self.db, self.root)
+
+        # 1. Valid plan from find_toolchains
+        tc_res = find_toolchains(self.db, "natural-language", "compatibility-report", max_depth=2)
+        valid_plan = format_pipeline_plan(tc_res)
+        res = validate_pipeline_plan(valid_plan)
+        self.assertTrue(res["valid"])
+        self.assertEqual(res["status"], "valid")
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(res["step_count"], 2)
+        self.assertEqual(res["peak_effect"], "controlled-effects")
+
+        # 2. Invalid inputs (not a dict, empty dict, empty steps)
+        self.assertFalse(validate_pipeline_plan("not-a-dict")["valid"])
+        self.assertFalse(validate_pipeline_plan({})["valid"])
+        self.assertFalse(validate_pipeline_plan({"schema": "subactor.pipeline/plan/v1", "status": "ok", "steps": []})["valid"])
+
+        # 3. Cycle detection
+        cyclic_plan = {
+            "schema": "subactor.pipeline/plan/v1",
+            "status": "ok",
+            "input": "a",
+            "output": "b",
+            "steps": [
+                {"id": "step-1", "stage": "extract", "inputs": ["a"], "outputs": ["mid"], "depends_on": ["step-2"]},
+                {"id": "step-2", "stage": "validate", "inputs": ["mid"], "outputs": ["b"], "depends_on": ["step-1"]},
+            ],
+        }
+        res_cycle = validate_pipeline_plan(cyclic_plan)
+        self.assertFalse(res_cycle["valid"])
+        self.assertTrue(any("cykliczn" in err.lower() for err in res_cycle["errors"]))
+
+        # 4. Self dependency
+        self_dep_plan = {
+            "schema": "subactor.pipeline/plan/v1",
+            "status": "ok",
+            "steps": [
+                {"id": "step-1", "stage": "extract", "inputs": ["a"], "outputs": ["b"], "depends_on": ["step-1"]},
+            ],
+        }
+        res_self = validate_pipeline_plan(self_dep_plan)
+        self.assertFalse(res_self["valid"])
+        self.assertTrue(any("pętla" in err.lower() or "samego siebie" in err.lower() for err in res_self["errors"]))
+
+        # 5. Missing dependency
+        missing_dep_plan = {
+            "schema": "subactor.pipeline/plan/v1",
+            "status": "ok",
+            "steps": [
+                {"id": "step-1", "stage": "extract", "inputs": ["a"], "outputs": ["b"], "depends_on": ["ghost-step"]},
+            ],
+        }
+        res_missing = validate_pipeline_plan(missing_dep_plan)
+        self.assertFalse(res_missing["valid"])
+        self.assertTrue(any("niezdefiniowanego" in err.lower() for err in res_missing["errors"]))
+
+        # 6. Warnings: stage regression and disconnected types
+        regressive_plan = {
+            "schema": "subactor.pipeline/plan/v1",
+            "status": "ok",
+            "input": "unmatched-in",
+            "output": "unmatched-out",
+            "steps": [
+                {"id": "step-1", "stage": "execute", "inputs": ["in-1"], "outputs": ["out-1"], "depends_on": []},
+                {"id": "step-2", "stage": "extract", "inputs": ["in-2"], "outputs": ["out-2"], "depends_on": ["step-1"]},
+            ],
+        }
+        res_reg = validate_pipeline_plan(regressive_plan)
+        self.assertTrue(res_reg["valid"])  # warnings do not invalidate the plan
+        self.assertTrue(any("Regresja etapu" in w for w in res_reg["warnings"]))
+        self.assertTrue(any("Niezgodność typów danych" in w for w in res_reg["warnings"]))
+
+    def test_validate_pipeline_plan_interfaces(self):
+        repo2 = self.root / "wellmanifest" / "diff-dsl"
+        repo2.mkdir(parents=True, exist_ok=True)
+        manifest2 = {
+            "schema": "wellmanifest.dsl/manifest/v1",
+            "id": "diff-dsl",
+            "purpose": "Compare DSLs and find composition opportunities",
+            "domain": "dsl-analysis",
+            "semantics": {"effectModel": "pure"},
+        }
+        (repo2 / "dsl-manifest.json").write_text(json.dumps(manifest2))
+        index_intents(self.db, self.root)
+
+        # CLI: toolchain --validate
+        out_cli = StringIO()
+        with redirect_stdout(out_cli):
+            code = main(["--db", str(self.db), "toolchain", "-i", "natural-language", "-o", "compatibility-report", "--validate"])
+            self.assertEqual(code, 0)
+        cli_res = json.loads(out_cli.getvalue())
+        self.assertEqual(cli_res["schema"], "subactor.pipeline/plan-validation/v1")
+        self.assertTrue(cli_res["valid"])
+
+        # CLI: validate-plan <file>
+        plan_file = self.repo / "test_plan.json"
+        tc_res = find_toolchains(self.db, "natural-language", "compatibility-report", max_depth=2)
+        plan_file.write_text(json.dumps(format_pipeline_plan(tc_res)))
+
+        out_val = StringIO()
+        with redirect_stdout(out_val):
+            code = main(["--db", str(self.db), "validate-plan", str(plan_file)])
+            self.assertEqual(code, 0)
+        val_file_res = json.loads(out_val.getvalue())
+        self.assertTrue(val_file_res["valid"])
+
+        # HTTP: GET /pipeline/validate
+        server = make_server(self.db, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url_get = f"http://127.0.0.1:{server.server_port}/pipeline/validate?" + urlencode(
+                {"input": "natural-language", "output": "compatibility-report"}
+            )
+            with urlopen(url_get) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body["schema"], "subactor.pipeline/plan-validation/v1")
+                self.assertTrue(body["valid"])
+
+            # HTTP: POST /pipeline/validate
+            from urllib.request import Request
+            req = Request(
+                f"http://127.0.0.1:{server.server_port}/pipeline/validate",
+                data=plan_file.read_bytes(),
+                headers={"Content-Type": "application/json", "Host": "127.0.0.1"},
+                method="POST",
+            )
+            with urlopen(req) as resp:
+                self.assertEqual(resp.status, 200)
+                body_post = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(body_post["valid"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        # MCP: validate_pipeline_plan
+        mcp_res = handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 30,
+                "method": "tools/call",
+                "params": {
+                    "name": "validate_pipeline_plan",
+                    "arguments": {
+                        "plan": format_pipeline_plan(tc_res),
+                    },
+                },
+            },
+            self.db,
+        )
+        self.assertEqual(mcp_res["result"]["structuredContent"]["schema"], "subactor.pipeline/plan-validation/v1")
+        self.assertTrue(mcp_res["result"]["structuredContent"]["valid"])
+
 
 

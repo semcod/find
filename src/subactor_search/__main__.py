@@ -18,6 +18,7 @@ from .intent_search import (
     format_toolchain_toon,
     format_toon as format_intent_toon,
     search_intents,
+    validate_pipeline_plan,
 )
 from .indexer import index_fleet
 from .mcp_server import run_stdio
@@ -83,6 +84,14 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                     if fmt == "plan":
                         self.reply(200, format_pipeline_plan(result))
                         return
+                elif url.path == "/pipeline/validate":
+                    inp = get("input") or get("in")
+                    out = get("output") or get("out")
+                    if not inp or not out:
+                        raise ValueError("Wymagane parametry: input i output")
+                    tc_res = find_toolchains(db_path, inp, out, limit=1)
+                    plan = format_pipeline_plan(tc_res)
+                    result = validate_pipeline_plan(plan)
                 elif url.path == "/projects":
                     result = projects(db_path, get("pattern", "*"), int(get("limit", "100")))
                 else:
@@ -93,6 +102,31 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                 self.reply(400, {"error": str(exc)})
             except Exception:
                 self.reply(500, {"error": "search_unavailable"})
+
+        def do_POST(self):
+            if len(self.path) > 8192:
+                self.reply(414, {"error": "request_too_long"})
+                return
+            host_header = self.headers.get("Host", "")
+            if host_header.split(":")[0] not in {"127.0.0.1", "localhost"} or self.headers.get("Origin"):
+                self.reply(403, {"error": "local_clients_only"})
+                return
+            url = urlsplit(self.path)
+            try:
+                if url.path == "/pipeline/validate":
+                    length = int(self.headers.get("Content-Length", 0))
+                    if length <= 0 or length > 1_048_576:
+                        raise ValueError("Nieprawidłowy Content-Length (1..1MB)")
+                    raw = self.rfile.read(length).decode("utf-8")
+                    plan = json.loads(raw)
+                    result = validate_pipeline_plan(plan)
+                    self.reply(200, result)
+                else:
+                    self.reply(404, {"error": "not_found"})
+            except ValueError as exc:
+                self.reply(400, {"error": str(exc)})
+            except Exception:
+                self.reply(500, {"error": "validation_unavailable"})
 
         def reply(self, code, value, content_type="application/json; charset=utf-8"):
             if isinstance(value, str):
@@ -183,6 +217,9 @@ def main(argv=None):
     tc_cmd.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
     tc_cmd.add_argument("--mermaid", action="store_true", help="Output in Mermaid flowchart LR diagram format")
     tc_cmd.add_argument("--plan", action="store_true", help="Export as structured pipeline execution plan JSON")
+    tc_cmd.add_argument("--validate", action="store_true", help="Validate the exported execution plan")
+    val_plan = commands.add_parser("validate-plan", help="Validate a pipeline plan JSON for cycle freedom, type continuity and effects")
+    val_plan.add_argument("file", nargs="?", default="-", help="Path to plan JSON file or - for stdin (default: -)")
     listing = commands.add_parser("projects", help="Machine-readable project map")
     listing.add_argument("--pattern", default="*")
     listing.add_argument("--limit", type=int, default=10000)
@@ -231,6 +268,11 @@ def main(argv=None):
                 args.db, args.input, args.output, args.max_depth, args.limit,
                 via=args.via, stage=args.stage, max_effect=args.max_effect,
             )
+            if args.validate:
+                plan = format_pipeline_plan(result)
+                val_res = validate_pipeline_plan(plan)
+                print(json.dumps(val_res, ensure_ascii=False, indent=2))
+                return 0 if val_res["valid"] else 1
             if args.mermaid:
                 print(format_toolchain_mermaid(result))
                 return 0
@@ -254,6 +296,15 @@ def main(argv=None):
                             ev = step["evidence"]
                             print(f"       Dowód: {ev.get('uri', ev.get('path', ''))}")
                 return 0
+        elif args.command == "validate-plan":
+            if args.file == "-":
+                raw = sys.stdin.read()
+            else:
+                raw = Path(args.file).read_text(encoding="utf-8")
+            plan = json.loads(raw)
+            result = validate_pipeline_plan(plan)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0 if result["valid"] else 1
         elif args.command == "projects":
             result = projects(args.db, args.pattern, args.limit)
         elif args.command == "status":

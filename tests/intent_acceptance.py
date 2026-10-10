@@ -7,7 +7,13 @@ import tempfile
 from pathlib import Path
 
 from subactor_search.intent_index import index_intents
-from subactor_search.intent_search import search_intents
+from subactor_search.intent_search import (
+    find_toolchains,
+    format_pipeline_plan,
+    format_toolchain_mermaid,
+    search_intents,
+    validate_pipeline_plan,
+)
 
 EXAMPLES = [
     ('Znajdź projekt do przetwarzania opisu na DSL', 'autogrammar/nlp2dsl'),
@@ -33,9 +39,31 @@ def demonstrate(root, db):
                          'rank':projects.index(expected)+1, 'returned':projects,
                          'cold_process_first_ms':result['elapsed_ms'], 'warm_median_ms':statistics.median(times),
                          'warm_max_ms':max(times), 'evidence':ev, 'hash_verified':True})
+
+    # Demonstrate real-fleet toolchain composition, plan export and validation
+    tc_res = find_toolchains(db, 'source-code', 'documentation', max_depth=2, limit=5)
+    tc_times = [find_toolchains(db, 'source-code', 'documentation', max_depth=2, limit=5)['elapsed_ms'] for _ in range(10)]
+    tc_plan = format_pipeline_plan(tc_res)
+    tc_val = validate_pipeline_plan(tc_plan)
+    tc_mm = format_toolchain_mermaid(tc_res)
+    toolchain_demo = {
+        'input': 'source-code',
+        'output': 'documentation',
+        'toolchains_found': tc_res['count'],
+        'first_chain_length': tc_plan.get('length', 0),
+        'first_chain_stages': tc_plan.get('stages', []),
+        'plan_valid': tc_val['valid'],
+        'peak_effect': tc_val['peak_effect'],
+        'mermaid_preview': tc_mm.splitlines()[:5],
+        'cold_ms': tc_res['elapsed_ms'],
+        'warm_median_ms': statistics.median(tc_times),
+    }
+
     return {'schema':'subactor.search/intent-acceptance/v1','index':summary,
             'method':'One process, new SQLite connections per query, 10 repeated queries; filesystem cache uncontrolled.',
-            'examples':examples, 'incremental':index_intents(db, root, ['autogrammar', 'subactor', 'semcod'])}
+            'examples':examples,
+            'toolchain':toolchain_demo,
+            'incremental':index_intents(db, root, ['autogrammar', 'subactor', 'semcod'])}
 
 
 if __name__ == '__main__':
