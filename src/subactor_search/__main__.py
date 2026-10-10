@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .intent_index import index_intents
 from .intent_query import intent_schema
-from .intent_search import format_toon as format_intent_toon, search_intents
+from .intent_search import find_toolchains, format_toolchain_toon, format_toon as format_intent_toon, search_intents
 from .indexer import index_fleet
 from .mcp_server import run_stdio
 from .search import ask, format_toon as format_ask_toon, projects, status
@@ -56,6 +56,17 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                         return
                 elif url.path == "/intent/schema":
                     result = intent_schema()
+                elif url.path == "/toolchain":
+                    inp = get("input") or get("in")
+                    out = get("output") or get("out")
+                    if not inp or not out:
+                        raise ValueError("Wymagane parametry: input i output")
+                    max_depth = int(get("max_depth", "2"))
+                    limit = int(get("limit", "10"))
+                    result = find_toolchains(db_path, inp, out, max_depth, limit)
+                    if fmt == "toon":
+                        self.reply(200, format_toolchain_toon(result), content_type="text/plain; charset=utf-8")
+                        return
                 elif url.path == "/projects":
                     result = projects(db_path, get("pattern", "*"), int(get("limit", "100")))
                 else:
@@ -144,6 +155,13 @@ def main(argv=None):
     intent.add_argument("--json", action="store_true")
     intent.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
     commands.add_parser("intent-schema", help="Show supported concepts, filters and interpretation limits")
+    tc_cmd = commands.add_parser("toolchain", help="Find multi-step composition toolchains connecting input to output")
+    tc_cmd.add_argument("--input", "-i", required=True, help="Input type (e.g. source-code)")
+    tc_cmd.add_argument("--output", "-o", required=True, help="Target output type (e.g. documentation)")
+    tc_cmd.add_argument("--max-depth", type=int, default=2, choices=[1, 2, 3], help="Max steps (default: 2)")
+    tc_cmd.add_argument("--limit", type=int, default=10, help="Max results (default: 10)")
+    tc_cmd.add_argument("--json", action="store_true")
+    tc_cmd.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
     listing = commands.add_parser("projects", help="Machine-readable project map")
     listing.add_argument("--pattern", default="*")
     listing.add_argument("--limit", type=int, default=10000)
@@ -186,6 +204,25 @@ def main(argv=None):
                     ev = hit["match"]["evidence"]
                     print(f'{hit["project"]}: {hit["match"]["description"]}\n  {ev["uri"]} sha256:{ev["sha256"]}')
                 print("Snapshot deklaracji i raportów; działanie projektu nie zostało zweryfikowane.")
+                return 0
+        elif args.command == "toolchain":
+            result = find_toolchains(args.db, args.input, args.output, args.max_depth, args.limit)
+            if args.toon:
+                print(format_toolchain_toon(result))
+                return 0
+            if not args.json:
+                print(f"Toolchain: {result['input']} -> {result['output']} (znaleziono: {result['count']}, {result['elapsed_ms']} ms)")
+                for i, tc in enumerate(result["toolchains"], 1):
+                    stages = " -> ".join(tc.get("stages", []))
+                    print(f"\n{i}. Długość: {tc['length']} | Etapy: {stages}")
+                    for step in tc["steps"]:
+                        in_s = ",".join(step["inputs"])
+                        out_s = ",".join(step["outputs"])
+                        print(f"   [{step['stage']}] {step['project']}: {step['description']}")
+                        print(f"       I/O: ({in_s}) -> ({out_s})")
+                        if step.get("evidence"):
+                            ev = step["evidence"]
+                            print(f"       Dowód: {ev.get('uri', ev.get('path', ''))}")
                 return 0
         elif args.command == "projects":
             result = projects(args.db, args.pattern, args.limit)
