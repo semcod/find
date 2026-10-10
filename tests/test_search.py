@@ -13,7 +13,7 @@ from unittest.mock import patch
 from subactor_search.__main__ import benchmark, make_server
 from subactor_search.indexer import chunks, index_fleet
 from subactor_search.query import compile_query, parse_dsl
-from subactor_search.search import ask, projects, status
+from subactor_search.search import ask, clear_project_cache, projects, status
 
 
 class SearchTests(unittest.TestCase):
@@ -527,6 +527,17 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(result["queries"], len(result["samples"]))
         self.assertGreater(result["max_ms"], 0)
         self.assertEqual(status(self.db)["projects"], 2)
+
+    def test_project_ids_caching_and_invalidation(self):
+        clear_project_cache()
+        res1 = ask(self.db, "Jak uruchomić alpha/widget?")
+        self.assertEqual(res1["status"], "ok")
+        res2 = ask(self.db, "Jak uruchomić alpha/widget?")
+        self.assertEqual(res2["status"], "ok")
+        self.assertEqual(res1["query"]["project"], res2["query"]["project"])
+        clear_project_cache(self.db)
+        res3 = ask(self.db, "Jak uruchomić alpha/widget?")
+        self.assertEqual(res3["status"], "ok")
 
 
 if __name__ == "__main__":

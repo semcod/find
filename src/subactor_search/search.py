@@ -42,6 +42,28 @@ def projects(db_path, pattern="*", limit=100):
         db.close()
 
 
+_PROJECT_IDS_CACHE: dict[str, tuple[float, list[str]]] = {}
+
+
+def clear_project_cache(db_path=None):
+    global _PROJECT_IDS_CACHE
+    if db_path is None:
+        _PROJECT_IDS_CACHE.clear()
+    else:
+        _PROJECT_IDS_CACHE.pop(str(Path(db_path).expanduser().resolve()), None)
+
+
+def _get_project_ids(db, db_path, max_age_seconds: float = 30.0) -> list[str]:
+    key = str(Path(db_path).expanduser().resolve())
+    now = time.monotonic()
+    cached = _PROJECT_IDS_CACHE.get(key)
+    if cached is not None and (now - cached[0]) < max_age_seconds:
+        return cached[1]
+    ids = [r[0] for r in db.execute("SELECT id FROM projects")]
+    _PROJECT_IDS_CACHE[key] = (now, ids)
+    return ids
+
+
 def ask(db_path, text, mode="auto", timeout=12):
     started = time.perf_counter()
     deadline = started + min(12, max(0.01, timeout))
@@ -49,7 +71,7 @@ def ask(db_path, text, mode="auto", timeout=12):
     db.set_progress_handler(lambda: int(time.perf_counter() > deadline), 1000)
     try:
         db.execute("BEGIN")  # Ranking, excerpts and metadata share one read snapshot.
-        ids = [r[0] for r in db.execute("SELECT id FROM projects")]
+        ids = _get_project_ids(db, db_path)
         query = compile_query(text, ids, mode)
         constraints, params = ["p.id GLOB ?", "p.id GLOB ?"], [query.project, query.org + "/*"]
         if query.lang:
