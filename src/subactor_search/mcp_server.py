@@ -14,7 +14,14 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from .search import ask, format_toon as format_ask_toon, projects, status
-from .intent_search import find_toolchains, format_toolchain_toon, format_toon as format_intent_toon, search_intents
+from .intent_search import (
+    find_toolchains,
+    format_pipeline_plan,
+    format_toolchain_mermaid,
+    format_toolchain_toon,
+    format_toon as format_intent_toon,
+    search_intents,
+)
 from .intent_query import intent_schema
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2024-11-05")
@@ -77,7 +84,10 @@ TOOLS += (
                 "output": {"type": "string", "description": "Target output type (e.g. documentation, compatibility-report).", "minLength": 1, "maxLength": 100},
                 "max_depth": {"type": "integer", "description": "Maximum steps in the chain (1..3, default 2).", "minimum": 1, "maximum": 3},
                 "limit": {"type": "integer", "description": "Maximum number of toolchains to return (1..20, default 10).", "minimum": 1, "maximum": 20},
-                "format": {"type": "string", "enum": ["json", "toon"]},
+                "via": {"type": "string", "description": "Filter step by capability, project, or domain glob (e.g. dsl-* or *manifest*).", "maxLength": 100},
+                "stage": {"type": "string", "enum": ["extract", "validate", "generate", "execute"], "description": "Require stage anywhere in the pipeline."},
+                "max_effect": {"type": "string", "enum": ["pure", "read", "write", "controlled-effects", "system-effects"], "description": "Maximum allowed effect level."},
+                "format": {"type": "string", "enum": ["json", "toon", "mermaid", "plan"]},
             },
             "required": ["input", "output"],
             "additionalProperties": False,
@@ -143,7 +153,7 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
         return {"projects": projects(db_path, pattern, limit)}
 
     if name == "find_toolchain":
-        args = _arguments(arguments, frozenset({"input", "output", "max_depth", "limit", "format"}))
+        args = _arguments(arguments, frozenset({"input", "output", "max_depth", "limit", "format", "via", "stage", "max_effect"}))
         inp = args.get("input")
         out = args.get("output")
         if not isinstance(inp, str) or not inp.strip() or len(inp) > 100:
@@ -156,10 +166,24 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
         limit = args.get("limit", 10)
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
             raise ValueError("limit_must_be_1_to_20")
+        via = args.get("via")
+        if via is not None:
+            if not isinstance(via, str) or not via.strip() or len(via) > 100:
+                raise ValueError("via_must_be_1_to_100_characters")
+            via = via.strip()
+        stage = args.get("stage")
+        if stage is not None and stage not in {"extract", "validate", "generate", "execute"}:
+            raise ValueError("stage_must_be_extract_validate_generate_or_execute")
+        max_effect = args.get("max_effect")
+        if max_effect is not None and max_effect not in {"pure", "read", "write", "controlled-effects", "system-effects"}:
+            raise ValueError("invalid_max_effect")
         fmt = args.get("format", "json")
-        if fmt not in {"json", "toon"}:
-            raise ValueError("format_must_be_json_or_toon")
-        return find_toolchains(db_path, inp, out, max_depth, limit)
+        if fmt not in {"json", "toon", "mermaid", "plan"}:
+            raise ValueError("format_must_be_json_toon_mermaid_or_plan")
+        result = find_toolchains(db_path, inp, out, max_depth, limit, via=via, stage=stage, max_effect=max_effect)
+        if fmt == "plan":
+            return format_pipeline_plan(result)
+        return result
 
     _arguments(arguments, frozenset())
     return intent_schema() if name == "intent_schema" else status(db_path)
@@ -192,6 +216,8 @@ def _tool_response(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             text_content = format_intent_toon(payload)
         else:
             text_content = format_ask_toon(payload)
+    elif fmt == "mermaid" and name == "find_toolchain":
+        text_content = format_toolchain_mermaid(payload)
     else:
         text_content = json.dumps(payload, ensure_ascii=False)
     return {

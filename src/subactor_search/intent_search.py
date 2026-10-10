@@ -111,7 +111,18 @@ def format_toon(result: dict) -> str:
     return "\n".join(lines)
 
 
-def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10):
+EFFECT_LEVELS = {
+    "pure": 0,
+    "read": 1,
+    "read-only": 1,
+    "write": 2,
+    "controlled-effects": 3,
+    "effects": 3,
+    "system-effects": 4,
+}
+
+
+def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10, via=None, stage=None, max_effect=None):
     start = time.perf_counter()
     if not isinstance(input_type, str) or not input_type.strip() or len(input_type) > 100:
         raise ValueError("input musi mieć 1..100 znaków.")
@@ -121,6 +132,21 @@ def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10):
         raise ValueError("max_depth = 1..3")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
         raise ValueError("limit = 1..20")
+    if via is not None:
+        if not isinstance(via, str) or not via.strip() or len(via) > 100:
+            raise ValueError("via musi mieć 1..100 znaków.")
+        via = via.strip()
+    if stage is not None:
+        if not isinstance(stage, str) or not stage.strip() or len(stage) > 50:
+            raise ValueError("stage musi mieć 1..50 znaków.")
+        stage = stage.strip().lower()
+        if stage not in {"extract", "validate", "generate", "execute"} and not any(c in stage for c in "*?[]"):
+            raise ValueError("stage musi być jednym z: extract, validate, generate, execute")
+    max_effect_val = None
+    if max_effect is not None:
+        if not isinstance(max_effect, str) or max_effect.lower().strip() not in EFFECT_LEVELS:
+            raise ValueError(f"max_effect musi być jednym z: {sorted(set(EFFECT_LEVELS))}")
+        max_effect_val = EFFECT_LEVELS[max_effect.lower().strip()]
 
     db = connect(db_path)
     try:
@@ -134,12 +160,18 @@ def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10):
 
         STAGE_ORDER = {"extract": 1, "validate": 2, "generate": 3, "execute": 4}
 
+        def node_effect_level(effects):
+            if not effects:
+                return 0
+            return max(EFFECT_LEVELS.get(str(e).lower(), 3) for e in effects)
+
         def parse_node(row):
             b = json.loads(row['body'])
             ins = list(dict.fromkeys(b.get('inputs', []) + b.get('inferred_inputs', [])))
             outs = list(dict.fromkeys(b.get('outputs', []) + b.get('inferred_outputs', [])))
             ev = b.get('evidence', {})
             ev_uri = (Path(row['path']) / ev['path']).as_uri() + '#L' + str(ev.get('line_start', 1)) if 'path' in ev else ''
+            effects = b.get('effects', [])
             return {
                 'id': row['id'],
                 'project': row['project'],
@@ -148,12 +180,16 @@ def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10):
                 'capabilities': b.get('capabilities', []),
                 'inputs': ins,
                 'outputs': outs,
+                'effects': effects,
+                'effect_level': node_effect_level(effects),
                 'description': b.get('description', ''),
                 'domain': b.get('domain', ''),
                 'evidence': {**ev, 'uri': ev_uri} if ev else {},
             }
 
         nodes = [parse_node(r) for r in rows]
+        if max_effect_val is not None:
+            nodes = [n for n in nodes if n['effect_level'] <= max_effect_val]
 
         def match_type(val, pattern):
             return fnmatch(val.lower(), pattern.lower())
@@ -172,6 +208,8 @@ def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10):
                 'capabilities': node['capabilities'],
                 'inputs': node['inputs'],
                 'outputs': node['outputs'],
+                'effects': node['effects'],
+                'domain': node['domain'],
                 'connected_input': step_in,
                 'connected_output': step_out,
                 'description': node['description'],
@@ -256,16 +294,41 @@ def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10):
                                 'regressive': reg,
                             })
 
-        candidates.sort(key=lambda c: (c['length'], c['regressive'], -c['priority']))
-        toolchains = [{k: v for k, v in c.items() if k not in ('regressive', 'priority')}
-                      for c in candidates[:limit]]
+        def match_step_via(s, pattern):
+            p = pattern.lower()
+            if fnmatch(s['project'].lower(), p):
+                return True
+            if fnmatch(s.get('domain', '').lower(), p):
+                return True
+            if any(fnmatch(cap.lower(), p) for cap in s.get('capabilities', [])):
+                return True
+            if fnmatch(s.get('description', '').lower(), p):
+                return True
+            return False
 
+        def passes_filters(tc):
+            steps = tc['steps']
+            if stage is not None:
+                if not any(fnmatch(s['stage'].lower(), stage.lower()) for s in steps):
+                    return False
+            if via is not None:
+                if not any(match_step_via(s, via) for s in steps):
+                    return False
+            return True
+
+        filtered = [c for c in candidates if passes_filters(c)]
+        filtered.sort(key=lambda c: (c['length'], c['regressive'], -c['priority']))
+        toolchains = [{k: v for k, v in c.items() if k not in ('regressive', 'priority')}
+                      for c in filtered[:limit]]
+
+        active_filters = {k: v for k, v in {'via': via, 'stage': stage, 'max_effect': max_effect}.items() if v is not None}
         return {
             'schema': 'subactor.search/toolchain-result/v1',
             'status': 'ok' if toolchains else 'no_toolchain',
             'input': input_type,
             'output': output_type,
             'max_depth': max_depth,
+            'filters': active_filters,
             'count': len(toolchains),
             'elapsed_ms': round((time.perf_counter() - start) * 1000, 3),
             'toolchains': toolchains,
@@ -282,6 +345,9 @@ def format_toolchain_toon(result: dict) -> str:
     out = result.get("output", "")
     lines = [f"# toon: subactor.search/toolchain-result/v1 | status: {status} | count: {len(toolchains)}"]
     lines.append(f"I: {inp} -> O: {out}")
+    if result.get("filters"):
+        filt_str = " ".join(f"{k}:{v}" for k, v in result["filters"].items())
+        lines.append(f"F: {filt_str}")
     lines.append(f"TC[{len(toolchains)}]:")
     for tc in toolchains:
         stages = " -> ".join(tc.get("stages", []))
@@ -297,4 +363,70 @@ def format_toolchain_toon(result: dict) -> str:
             if ev.get("path"):
                 lines.append(f"       E: {ev.get('path')}#L{ev.get('line_start', 1)}")
     return "\n".join(lines)
+
+
+def format_toolchain_mermaid(result: dict) -> str:
+    """Format toolchain composition search result as a Mermaid flowchart."""
+    toolchains = result.get("toolchains", [])
+    if not toolchains:
+        return 'flowchart LR\n  empty["Brak dopasowanych toolchainów"]'
+    lines = ["flowchart LR"]
+    for ti, tc in enumerate(toolchains, 1):
+        lines.append(f'  subgraph tc{ti}["Łańcuch {ti} (kroki: {tc["length"]})"]')
+        lines.append("    direction LR")
+        steps = tc.get("steps", [])
+        for si, s in enumerate(steps, 1):
+            cap = s["capabilities"][0] if s.get("capabilities") else s["project"].split("/")[-1]
+            proj = s["project"]
+            stage = s["stage"]
+            label = f"[{stage}] {proj}<br/>{cap}".replace('"', "'")
+            lines.append(f'    tc{ti}_s{si}["{label}"]')
+        for conn in tc.get("connections", []):
+            f_idx = conn.get("from_step", 1)
+            t_idx = conn.get("to_step", 2)
+            c_type = conn.get("type", "")
+            lines.append(f'    tc{ti}_s{f_idx} -->|"{c_type}"| tc{ti}_s{t_idx}')
+        lines.append("  end")
+    return "\n".join(lines)
+
+
+def format_pipeline_plan(result: dict, index: int = 0) -> dict:
+    """Export a selected toolchain as a structured pipeline execution plan."""
+    toolchains = result.get("toolchains", [])
+    if not toolchains or not (0 <= index < len(toolchains)):
+        return {
+            "schema": "subactor.pipeline/plan/v1",
+            "status": "no_plan",
+            "input": result.get("input", ""),
+            "output": result.get("output", ""),
+            "steps": [],
+        }
+    tc = toolchains[index]
+    steps = []
+    for i, s in enumerate(tc.get("steps", []), 1):
+        step_entry = {
+            "id": f"step-{i}",
+            "step_id": f"step-{i}",
+            "order": i,
+            "stage": s.get("stage", "extract"),
+            "project": s.get("project", ""),
+            "capabilities": s.get("capabilities", []),
+            "inputs": [s["connected_input"]] if "connected_input" in s else s.get("inputs", []),
+            "outputs": [s["connected_output"]] if "connected_output" in s else s.get("outputs", []),
+            "effects": s.get("effects", []),
+            "description": s.get("description", ""),
+            "depends_on": [f"step-{i-1}"] if i > 1 else [],
+        }
+        if s.get("evidence"):
+            step_entry["evidence"] = s["evidence"]
+        steps.append(step_entry)
+    return {
+        "schema": "subactor.pipeline/plan/v1",
+        "status": "ok",
+        "input": result.get("input", ""),
+        "output": result.get("output", ""),
+        "length": tc.get("length", len(steps)),
+        "stages": tc.get("stages", []),
+        "steps": steps,
+    }
 

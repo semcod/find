@@ -14,7 +14,13 @@ from subactor_search.__main__ import main, make_server
 from subactor_search.intent_index import index_intents
 from subactor_search.intent_adapters import DocumentLines, adapt, evidence
 from subactor_search.intent_query import compile_intent, intent_schema
-from subactor_search.intent_search import find_toolchains, format_toolchain_toon, search_intents
+from subactor_search.intent_search import (
+    find_toolchains,
+    format_pipeline_plan,
+    format_toolchain_mermaid,
+    format_toolchain_toon,
+    search_intents,
+)
 from subactor_search.mcp_server import handle_message
 from subactor_search.storage import connect
 
@@ -504,4 +510,221 @@ Compile natural language to DSL workflows.
         self.assertIn("# toon: subactor.search/toolchain-result/v1", mcp_res["result"]["content"][0]["text"])
         self.assertEqual(mcp_res["result"]["structuredContent"]["status"], "ok")
         self.assertEqual(mcp_res["result"]["structuredContent"]["count"], 1)
+
+    def test_toolchain_constraints(self):
+        repo2 = self.root / "wellmanifest" / "diff-dsl"
+        repo2.mkdir(parents=True, exist_ok=True)
+        manifest2 = {
+            "schema": "wellmanifest.dsl/manifest/v1",
+            "id": "diff-dsl",
+            "purpose": "Compare DSLs and find composition opportunities",
+            "domain": "dsl-analysis",
+            "semantics": {"effectModel": "pure"},
+        }
+        (repo2 / "dsl-manifest.json").write_text(json.dumps(manifest2))
+        index_intents(self.db, self.root)
+
+        # via constraint
+        res_via_proj = find_toolchains(self.db, "natural-language", "compatibility-report", via="wellmanifest/*")
+        self.assertEqual(res_via_proj["count"], 1)
+        res_via_domain = find_toolchains(self.db, "natural-language", "compatibility-report", via="dsl-analysis")
+        self.assertEqual(res_via_domain["count"], 1)
+        res_via_none = find_toolchains(self.db, "natural-language", "compatibility-report", via="*nonexistent*")
+        self.assertEqual(res_via_none["count"], 0)
+
+        # stage constraint
+        res_stage_val = find_toolchains(self.db, "natural-language", "compatibility-report", stage="validate")
+        self.assertEqual(res_stage_val["count"], 1)
+        res_stage_gen = find_toolchains(self.db, "natural-language", "compatibility-report", stage="generate")
+        self.assertEqual(res_stage_gen["count"], 1)
+        res_stage_ext = find_toolchains(self.db, "natural-language", "compatibility-report", stage="extract")
+        self.assertEqual(res_stage_ext["count"], 0)
+        with self.assertRaises(ValueError):
+            find_toolchains(self.db, "natural-language", "compatibility-report", stage="invalid-stage")
+
+        # max_effect constraint: opaque-name is controlled-effects, diff-dsl is pure
+        res_pure = find_toolchains(self.db, "natural-language", "compatibility-report", max_effect="pure")
+        self.assertEqual(res_pure["count"], 0)
+        res_read = find_toolchains(self.db, "natural-language", "compatibility-report", max_effect="read")
+        self.assertEqual(res_read["count"], 0)
+        res_ctrl = find_toolchains(self.db, "natural-language", "compatibility-report", max_effect="controlled-effects")
+        self.assertEqual(res_ctrl["count"], 1)
+        res_sys = find_toolchains(self.db, "natural-language", "compatibility-report", max_effect="system-effects")
+        self.assertEqual(res_sys["count"], 1)
+        with self.assertRaises(ValueError):
+            find_toolchains(self.db, "natural-language", "compatibility-report", max_effect="super-powers")
+
+    def test_toolchain_mermaid_and_plan_export(self):
+        repo2 = self.root / "wellmanifest" / "diff-dsl"
+        repo2.mkdir(parents=True, exist_ok=True)
+        manifest2 = {
+            "schema": "wellmanifest.dsl/manifest/v1",
+            "id": "diff-dsl",
+            "purpose": "Compare DSLs and find composition opportunities",
+            "domain": "dsl-analysis",
+            "semantics": {"effectModel": "pure"},
+        }
+        (repo2 / "dsl-manifest.json").write_text(json.dumps(manifest2))
+        index_intents(self.db, self.root)
+
+        d2 = find_toolchains(self.db, "natural-language", "compatibility-report", max_depth=2)
+        self.assertEqual(d2["count"], 1)
+
+        # Mermaid visualization
+        mermaid = format_toolchain_mermaid(d2)
+        self.assertTrue(mermaid.startswith("flowchart LR"))
+        self.assertIn("subgraph tc1", mermaid)
+        self.assertIn("tc1_s1", mermaid)
+        self.assertIn("tc1_s2", mermaid)
+        self.assertIn("any-owner/opaque-name", mermaid)
+        self.assertIn("wellmanifest/diff-dsl", mermaid)
+        self.assertIn("dsl-manifest", mermaid)
+
+        # Empty Mermaid
+        d_empty = find_toolchains(self.db, "natural-language", "nonexistent")
+        mermaid_empty = format_toolchain_mermaid(d_empty)
+        self.assertTrue(mermaid_empty.startswith("flowchart LR"))
+        self.assertIn("empty", mermaid_empty)
+
+        # Plan export
+        plan = format_pipeline_plan(d2)
+        self.assertEqual(plan["schema"], "subactor.pipeline/plan/v1")
+        self.assertEqual(plan["status"], "ok")
+        self.assertEqual(plan["input"], "natural-language")
+        self.assertEqual(plan["output"], "compatibility-report")
+        self.assertEqual(len(plan["steps"]), 2)
+        self.assertEqual(plan["steps"][0]["step_id"], "step-1")
+        self.assertEqual(plan["steps"][0]["depends_on"], [])
+        self.assertEqual(plan["steps"][0]["project"], "any-owner/opaque-name")
+        self.assertEqual(plan["steps"][0]["stage"], "generate")
+        self.assertEqual(plan["steps"][1]["step_id"], "step-2")
+        self.assertEqual(plan["steps"][1]["depends_on"], ["step-1"])
+        self.assertEqual(plan["steps"][1]["project"], "wellmanifest/diff-dsl")
+        self.assertEqual(plan["steps"][1]["stage"], "validate")
+
+        # Empty Plan
+        plan_empty = format_pipeline_plan(d_empty)
+        self.assertEqual(plan_empty["status"], "no_plan")
+        self.assertEqual(plan_empty["steps"], [])
+
+    def test_toolchain_cli_http_mcp_extensions(self):
+        repo2 = self.root / "wellmanifest" / "diff-dsl"
+        repo2.mkdir(parents=True, exist_ok=True)
+        manifest2 = {
+            "schema": "wellmanifest.dsl/manifest/v1",
+            "id": "diff-dsl",
+            "purpose": "Compare DSLs and find composition opportunities",
+            "domain": "dsl-analysis",
+            "semantics": {"effectModel": "pure"},
+        }
+        (repo2 / "dsl-manifest.json").write_text(json.dumps(manifest2))
+        index_intents(self.db, self.root)
+
+        # CLI --mermaid
+        out_mm = StringIO()
+        with redirect_stdout(out_mm):
+            self.assertEqual(
+                main(["--db", str(self.db), "toolchain", "-i", "natural-language", "-o", "compatibility-report", "--mermaid"]),
+                0,
+            )
+        self.assertIn("flowchart LR", out_mm.getvalue())
+
+        # CLI --plan
+        out_plan = StringIO()
+        with redirect_stdout(out_plan):
+            self.assertEqual(
+                main(["--db", str(self.db), "toolchain", "-i", "natural-language", "-o", "compatibility-report", "--plan"]),
+                0,
+            )
+        parsed_plan = json.loads(out_plan.getvalue())
+        self.assertEqual(parsed_plan["schema"], "subactor.pipeline/plan/v1")
+        self.assertEqual(len(parsed_plan["steps"]), 2)
+
+        # CLI with filter --via
+        out_via = StringIO()
+        with redirect_stdout(out_via):
+            self.assertEqual(
+                main(["--db", str(self.db), "toolchain", "-i", "natural-language", "-o", "compatibility-report", "--via", "*diff-dsl*", "--json"]),
+                0,
+            )
+        res_cli_via = json.loads(out_via.getvalue())
+        self.assertEqual(res_cli_via["count"], 1)
+
+        # HTTP format=mermaid and format=plan
+        server = make_server(self.db, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            # mermaid
+            url_mm = f"http://127.0.0.1:{server.server_port}/toolchain?" + urlencode(
+                {"input": "natural-language", "output": "compatibility-report", "format": "mermaid"}
+            )
+            with urlopen(url_mm) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("text/vnd.mermaid", resp.headers.get("Content-Type"))
+                body_mm = resp.read().decode("utf-8")
+                self.assertIn("flowchart LR", body_mm)
+
+            # plan
+            url_plan = f"http://127.0.0.1:{server.server_port}/toolchain?" + urlencode(
+                {"input": "natural-language", "output": "compatibility-report", "format": "plan"}
+            )
+            with urlopen(url_plan) as resp:
+                self.assertEqual(resp.status, 200)
+                body_plan = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body_plan["schema"], "subactor.pipeline/plan/v1")
+
+            # filters via HTTP
+            url_filt = f"http://127.0.0.1:{server.server_port}/toolchain?" + urlencode(
+                {"input": "natural-language", "output": "compatibility-report", "max_effect": "pure"}
+            )
+            with urlopen(url_filt) as resp:
+                self.assertEqual(resp.status, 200)
+                body_filt = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body_filt["count"], 0)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        # MCP find_toolchain with mermaid format and filters
+        mcp_mm = handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 20,
+                "method": "tools/call",
+                "params": {
+                    "name": "find_toolchain",
+                    "arguments": {
+                        "input": "natural-language",
+                        "output": "compatibility-report",
+                        "format": "mermaid",
+                        "via": "*diff*",
+                    },
+                },
+            },
+            self.db,
+        )
+        self.assertIn("flowchart LR", mcp_mm["result"]["content"][0]["text"])
+
+        # MCP find_toolchain with plan format
+        mcp_plan = handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {
+                    "name": "find_toolchain",
+                    "arguments": {
+                        "input": "natural-language",
+                        "output": "compatibility-report",
+                        "format": "plan",
+                    },
+                },
+            },
+            self.db,
+        )
+        self.assertEqual(mcp_plan["result"]["structuredContent"]["schema"], "subactor.pipeline/plan/v1")
+        self.assertEqual(len(mcp_plan["result"]["structuredContent"]["steps"]), 2)
+
 
