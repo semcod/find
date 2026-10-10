@@ -15,7 +15,9 @@ from subactor_search.intent_index import index_intents
 from subactor_search.intent_adapters import DocumentLines, adapt, evidence
 from subactor_search.intent_query import compile_intent, intent_schema
 from subactor_search.intent_search import (
+    diagnose_pipeline_gap,
     find_toolchains,
+    format_gap_toon,
     format_pipeline_plan,
     format_toolchain_mermaid,
     format_toolchain_toon,
@@ -1150,6 +1152,207 @@ Compile natural language to DSL workflows.
         )
         self.assertEqual(mcp_res["result"]["structuredContent"]["schema"], "subactor.pipeline/simulation/v1")
         self.assertTrue(mcp_res["result"]["structuredContent"]["success"])
+
+    def test_find_toolchains_bidirectional_wildcard(self):
+        repo2 = self.root / "wellmanifest" / "diff-dsl"
+        repo2.mkdir(parents=True, exist_ok=True)
+        manifest2 = {
+            "schema": "wellmanifest.dsl/manifest/v1",
+            "id": "diff-dsl",
+            "purpose": "Compare DSLs and find composition opportunities",
+            "domain": "dsl-analysis",
+            "semantics": {"effectModel": "pure"},
+        }
+        (repo2 / "dsl-manifest.json").write_text(json.dumps(manifest2))
+        index_intents(self.db, self.root)
+
+        # Wildcard query input: "natural*" and output "*report"
+        tc1 = find_toolchains(self.db, "natural*", "*report")
+        self.assertGreaterEqual(tc1["count"], 1)
+        self.assertEqual(tc1["toolchains"][0]["input"], "natural-language")
+        self.assertEqual(tc1["toolchains"][0]["output"], "compatibility-report")
+
+        # Wildcard query input: "*language" and output "compatibility*"
+        tc2 = find_toolchains(self.db, "*language", "compatibility*")
+        self.assertGreaterEqual(tc2["count"], 1)
+
+    def test_simulate_pipeline_execution_critical_path(self):
+        # 1. Parallel DAG plan
+        plan_par = {
+            "schema": "subactor.pipeline/plan/v1",
+            "status": "ok",
+            "input": "source-code",
+            "output": "documentation",
+            "steps": [
+                {
+                    "id": "step-1",
+                    "stage": "extract",
+                    "project": "org/ast-extractor",
+                    "inputs": ["source-code"],
+                    "outputs": ["ast"],
+                    "effects": ["read"],
+                    "depends_on": [],
+                },
+                {
+                    "id": "step-2",
+                    "stage": "extract",
+                    "project": "org/comment-extractor",
+                    "inputs": ["source-code"],
+                    "outputs": ["comments"],
+                    "effects": ["read"],
+                    "depends_on": [],
+                },
+                {
+                    "id": "step-3",
+                    "stage": "generate",
+                    "project": "org/doc-generator",
+                    "inputs": ["ast", "comments"],
+                    "outputs": ["documentation"],
+                    "effects": ["pure"],
+                    "depends_on": ["step-1", "step-2"],
+                },
+            ],
+        }
+        sim_par = simulate_pipeline_execution(plan_par)
+        self.assertTrue(sim_par["success"])
+        self.assertEqual(sim_par["max_concurrency"], 2)
+        self.assertEqual(sim_par["critical_path_length"], 2)
+        self.assertEqual(len(sim_par["critical_path"]), 2)
+        self.assertIn(sim_par["critical_path"][0], ["step-1", "step-2"])
+        self.assertEqual(sim_par["critical_path"][1], "step-3")
+
+    def test_diagnose_pipeline_gap(self):
+        repo2 = self.root / "wellmanifest" / "diff-dsl"
+        repo2.mkdir(parents=True, exist_ok=True)
+        manifest2 = {
+            "schema": "wellmanifest.dsl/manifest/v1",
+            "id": "diff-dsl",
+            "purpose": "Compare DSLs and find composition opportunities",
+            "domain": "dsl-analysis",
+            "semantics": {"effectModel": "pure"},
+        }
+        (repo2 / "dsl-manifest.json").write_text(json.dumps(manifest2))
+        index_intents(self.db, self.root)
+
+        # 1. Connected case
+        gap_conn = diagnose_pipeline_gap(self.db, "natural-language", "compatibility-report")
+        self.assertEqual(gap_conn["schema"], "subactor.pipeline/gap-diagnosis/v1")
+        self.assertEqual(gap_conn["status"], "connected")
+        self.assertFalse(gap_conn["gap_detected"])
+        self.assertGreaterEqual(gap_conn["available_toolchains_count"], 1)
+
+        # 2. Gap detected case
+        gap_disc = diagnose_pipeline_gap(self.db, "natural-language", "unreachable-target-type")
+        self.assertEqual(gap_disc["schema"], "subactor.pipeline/gap-diagnosis/v1")
+        self.assertEqual(gap_disc["status"], "gap_detected")
+        self.assertTrue(gap_disc["gap_detected"])
+        self.assertEqual(gap_disc["available_toolchains_count"], 0)
+        self.assertIn("dsl", gap_disc["source_produced_types"])
+
+        # Format TOON
+        toon = format_gap_toon(gap_disc)
+        self.assertIn("GAP_DIAGNOSIS:", toon)
+        self.assertIn("GAP_STATUS: gap_detected", toon)
+        self.assertIn("SOURCE_TYPES: [dsl", toon)
+
+    def test_search_intents_chain_gap_attachment(self):
+        res = search_intents(self.db, "chain:natural-language->unreachable-target-type")
+        self.assertEqual(res["status"], "no_evidence")
+        self.assertIn("toolchain", res)
+        self.assertEqual(res["toolchain"]["count"], 0)
+        self.assertIn("gap_diagnosis", res)
+        self.assertTrue(res["gap_diagnosis"]["gap_detected"])
+        self.assertEqual(res["gap_diagnosis"]["status"], "gap_detected")
+
+    def test_diagnose_pipeline_gap_interfaces(self):
+        repo2 = self.root / "wellmanifest" / "diff-dsl"
+        repo2.mkdir(parents=True, exist_ok=True)
+        manifest2 = {
+            "schema": "wellmanifest.dsl/manifest/v1",
+            "id": "diff-dsl",
+            "purpose": "Compare DSLs and find composition opportunities",
+            "domain": "dsl-analysis",
+            "semantics": {"effectModel": "pure"},
+        }
+        (repo2 / "dsl-manifest.json").write_text(json.dumps(manifest2))
+        index_intents(self.db, self.root)
+
+        # CLI: toolchain --diagnose
+        out_diag = StringIO()
+        with redirect_stdout(out_diag):
+            code = main(["--db", str(self.db), "toolchain", "-i", "natural-language", "-o", "unreachable-type", "--diagnose"])
+            self.assertEqual(code, 0)
+        diag_res = json.loads(out_diag.getvalue())
+        self.assertEqual(diag_res["schema"], "subactor.pipeline/gap-diagnosis/v1")
+        self.assertTrue(diag_res["gap_detected"])
+
+        # CLI: diagnose-gap (human-readable)
+        out_cmd = StringIO()
+        with redirect_stdout(out_cmd):
+            code = main(["--db", str(self.db), "diagnose-gap", "-i", "natural-language", "-o", "unreachable-type"])
+            self.assertEqual(code, 0)
+        self.assertIn("Diagnostyka luki:", out_cmd.getvalue())
+
+        # CLI: diagnose-gap --json
+        out_json = StringIO()
+        with redirect_stdout(out_json):
+            code = main(["--db", str(self.db), "diagnose-gap", "-i", "natural-language", "-o", "unreachable-type", "--json"])
+            self.assertEqual(code, 0)
+        cmd_res = json.loads(out_json.getvalue())
+        self.assertEqual(cmd_res["schema"], "subactor.pipeline/gap-diagnosis/v1")
+
+        # CLI: diagnose-gap --toon
+        out_toon = StringIO()
+        with redirect_stdout(out_toon):
+            code = main(["--db", str(self.db), "diagnose-gap", "-i", "natural-language", "-o", "unreachable-type", "--toon"])
+            self.assertEqual(code, 0)
+        self.assertIn("GAP_DIAGNOSIS:", out_toon.getvalue())
+
+        # HTTP: GET /pipeline/diagnose
+        server = make_server(self.db, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url_get = f"http://127.0.0.1:{server.server_port}/pipeline/diagnose?" + urlencode(
+                {"input": "natural-language", "output": "unreachable-type"}
+            )
+            with urlopen(url_get) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body["schema"], "subactor.pipeline/gap-diagnosis/v1")
+                self.assertTrue(body["gap_detected"])
+
+            url_toon = f"http://127.0.0.1:{server.server_port}/pipeline/diagnose?" + urlencode(
+                {"input": "natural-language", "output": "unreachable-type", "format": "toon"}
+            )
+            with urlopen(url_toon) as resp:
+                self.assertEqual(resp.status, 200)
+                body_t = resp.read().decode("utf-8")
+                self.assertIn("GAP_DIAGNOSIS:", body_t)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        # MCP: diagnose_pipeline_gap
+        mcp_res = handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 50,
+                "method": "tools/call",
+                "params": {
+                    "name": "diagnose_pipeline_gap",
+                    "arguments": {
+                        "input": "natural-language",
+                        "output": "unreachable-type",
+                    },
+                },
+            },
+            self.db,
+        )
+        self.assertEqual(mcp_res["result"]["structuredContent"]["schema"], "subactor.pipeline/gap-diagnosis/v1")
+        self.assertTrue(mcp_res["result"]["structuredContent"]["gap_detected"])
+
 
 
 

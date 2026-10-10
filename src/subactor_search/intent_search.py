@@ -20,6 +20,7 @@ def search_intents(db_path, text, mode='auto'):
         toolchain_result = None
         plan_result = None
         mermaid_result = None
+        gap_result = None
         if query.chain_endpoints:
             c_in, c_out = query.chain_endpoints
             tc_res = find_toolchains(
@@ -30,6 +31,11 @@ def search_intents(db_path, text, mode='auto'):
             if tc_res.get("count", 0) > 0:
                 plan_result = format_pipeline_plan(tc_res)
                 mermaid_result = format_toolchain_mermaid(tc_res)
+            else:
+                gap_result = diagnose_pipeline_gap(
+                    db_path, c_in, c_out,
+                    stage=query.stage or None, max_effect=query.effect or None,
+                )
 
         terms = lexical_terms(query.text)
         if terms:
@@ -136,6 +142,8 @@ def search_intents(db_path, text, mode='auto'):
                 ret['plan'] = plan_result
             if mermaid_result is not None:
                 ret['mermaid'] = mermaid_result
+            if gap_result is not None:
+                ret['gap_diagnosis'] = gap_result
         return ret
     finally:
         db.close()
@@ -151,6 +159,9 @@ def format_toon(result: dict) -> str:
     if result.get("toolchain"):
         tc = result["toolchain"]
         lines.append(f"TC: {tc.get('input')} -> {tc.get('output')} (count: {tc.get('count', 0)})")
+    if result.get("gap_diagnosis"):
+        gap = result["gap_diagnosis"]
+        lines.append(f"GAP: {gap.get('input')} -/-> {gap.get('output')} ({gap.get('status')})")
     lines.append(f"R[{len(results)}]:")
     for hit in results:
         m = hit.get("match", {})
@@ -251,7 +262,9 @@ def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10, via
             nodes = [n for n in nodes if n['effect_level'] <= max_effect_val]
 
         def match_type(val, pattern):
-            return fnmatch(val.lower(), pattern.lower())
+            vl = val.lower()
+            pl = pattern.lower()
+            return fnmatch(vl, pl) or fnmatch(pl, vl)
 
         start_nodes = [n for n in nodes if any(match_type(i, input_type) for i in n['inputs'])]
         end_nodes = [n for n in nodes if any(match_type(o, output_type) for o in n['outputs'])]
@@ -260,6 +273,8 @@ def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10, via
         seen = set()
 
         def make_step(node, step_idx, step_in, step_out):
+            matching_in = next((i for i in node['inputs'] if match_type(i, step_in)), step_in)
+            matching_out = next((o for o in node['outputs'] if match_type(o, step_out)), step_out)
             return {
                 'step': step_idx,
                 'project': node['project'],
@@ -269,8 +284,8 @@ def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10, via
                 'outputs': node['outputs'],
                 'effects': node['effects'],
                 'domain': node['domain'],
-                'connected_input': step_in,
-                'connected_output': step_out,
+                'connected_input': matching_in,
+                'connected_output': matching_out,
                 'description': node['description'],
                 'evidence': node['evidence'],
             }
@@ -281,11 +296,14 @@ def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10, via
                 key = (1, node['project'], node['id'])
                 if key not in seen:
                     seen.add(key)
+                    s1 = make_step(node, 1, input_type, output_type)
                     candidates.append({
+                        'input': s1['connected_input'],
+                        'output': s1['connected_output'],
                         'length': 1,
                         'stages': [node['stage']],
                         'connections': [],
-                        'steps': [make_step(node, 1, input_type, output_type)],
+                        'steps': [s1],
                         'priority': node['priority'],
                         'regressive': 0,
                     })
@@ -303,14 +321,15 @@ def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10, via
                         if key not in seen:
                             seen.add(key)
                             reg = 1 if STAGE_ORDER.get(b['stage'], 2) < STAGE_ORDER.get(a['stage'], 2) else 0
+                            s1 = make_step(a, 1, input_type, mid)
+                            s2 = make_step(b, 2, mid, output_type)
                             candidates.append({
+                                'input': s1['connected_input'],
+                                'output': s2['connected_output'],
                                 'length': 2,
                                 'stages': [a['stage'], b['stage']],
                                 'connections': [{'from_step': 1, 'to_step': 2, 'type': mid}],
-                                'steps': [
-                                    make_step(a, 1, input_type, mid),
-                                    make_step(b, 2, mid, output_type),
-                                ],
+                                'steps': [s1, s2],
                                 'priority': a['priority'] + b['priority'],
                                 'regressive': reg,
                             })
@@ -337,18 +356,19 @@ def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10, via
                             seen.add(key)
                             reg = (1 if STAGE_ORDER.get(m['stage'], 2) < STAGE_ORDER.get(a['stage'], 2) else 0) + \
                                   (1 if STAGE_ORDER.get(b['stage'], 2) < STAGE_ORDER.get(m['stage'], 2) else 0)
+                            s1 = make_step(a, 1, input_type, mid1)
+                            s2 = make_step(m, 2, mid1, mid2)
+                            s3 = make_step(b, 3, mid2, output_type)
                             candidates.append({
+                                'input': s1['connected_input'],
+                                'output': s3['connected_output'],
                                 'length': 3,
                                 'stages': [a['stage'], m['stage'], b['stage']],
                                 'connections': [
                                     {'from_step': 1, 'to_step': 2, 'type': mid1},
                                     {'from_step': 2, 'to_step': 3, 'type': mid2},
                                 ],
-                                'steps': [
-                                    make_step(a, 1, input_type, mid1),
-                                    make_step(m, 2, mid1, mid2),
-                                    make_step(b, 3, mid2, output_type),
-                                ],
+                                'steps': [s1, s2, s3],
                                 'priority': a['priority'] + m['priority'] + b['priority'],
                                 'regressive': reg,
                             })
@@ -716,6 +736,9 @@ def simulate_pipeline_execution(plan: dict) -> dict:
             "step_count": val.get("step_count", 0),
             "batch_count": 0,
             "concurrency_factor": 1.0,
+            "max_concurrency": 0,
+            "critical_path": [],
+            "critical_path_length": 0,
             "stages": val.get("stages", []),
             "peak_effect": val.get("peak_effect", "unknown"),
             "batches": [],
@@ -811,6 +834,24 @@ def simulate_pipeline_execution(plan: dict) -> dict:
     step_count = len(steps)
     batch_count = len(batches)
     concurrency_factor = round(step_count / batch_count, 2) if batch_count > 0 else 1.0
+    max_concurrency = max((len(b["steps"]) for b in batches), default=0)
+
+    # Compute critical path: trace longest path backwards from final batch
+    critical_path = []
+    if batches:
+        last_batch_steps = batches[-1]["steps"]
+        if last_batch_steps:
+            curr_id = last_batch_steps[0]["id"]
+            path = [curr_id]
+            while True:
+                curr_deps = step_by_id[curr_id].get("depends_on", [])
+                if not curr_deps:
+                    break
+                curr_lvl = levels[curr_id]
+                prev_dep = next((d for d in curr_deps if levels.get(d) == curr_lvl - 1), curr_deps[0])
+                path.append(prev_dep)
+                curr_id = prev_dep
+            critical_path = list(reversed(path))
 
     return {
         "schema": "subactor.pipeline/simulation/v1",
@@ -821,6 +862,9 @@ def simulate_pipeline_execution(plan: dict) -> dict:
         "step_count": step_count,
         "batch_count": batch_count,
         "concurrency_factor": concurrency_factor,
+        "max_concurrency": max_concurrency,
+        "critical_path": critical_path,
+        "critical_path_length": len(critical_path),
         "peak_effect": val.get("peak_effect", "pure"),
         "stages": val.get("stages", []),
         "batches": batches,
@@ -829,5 +873,194 @@ def simulate_pipeline_execution(plan: dict) -> dict:
         "warnings": val.get("warnings", []),
         "elapsed_ms": round((time.perf_counter() - start) * 1000, 3),
     }
+
+
+def diagnose_pipeline_gap(
+    db_path, input_type, output_type, max_depth=2, via=None, stage=None, max_effect=None
+) -> dict:
+    """Diagnose missing links and bridges between input and output in the capability graph.
+
+    Returns structured gap analysis under schema subactor.pipeline/gap-diagnosis/v1.
+    """
+    start = time.perf_counter()
+    if not isinstance(input_type, str) or not input_type.strip() or len(input_type) > 100:
+        raise ValueError("input musi mieć 1..100 znaków.")
+    if not isinstance(output_type, str) or not output_type.strip() or len(output_type) > 100:
+        raise ValueError("output musi mieć 1..100 znaków.")
+    if isinstance(max_depth, bool) or not isinstance(max_depth, int) or not 1 <= max_depth <= 3:
+        raise ValueError("max_depth = 1..3")
+
+    tc_res = find_toolchains(
+        db_path, input_type, output_type, max_depth=max_depth, limit=5,
+        via=via, stage=stage, max_effect=max_effect,
+    )
+    if tc_res.get("count", 0) > 0:
+        return {
+            "schema": "subactor.pipeline/gap-diagnosis/v1",
+            "status": "connected",
+            "has_gap": False,
+            "gap_detected": False,
+            "input": input_type,
+            "output": output_type,
+            "toolchains_count": tc_res["count"],
+            "available_toolchains_count": tc_res["count"],
+            "toolchains": tc_res["toolchains"],
+            "sources": [],
+            "sinks": [],
+            "source_produced_types": [],
+            "sink_required_types": [],
+            "missing_bridges": [],
+            "suggested_adaptations": [],
+            "summary": f"Łańcuch narzędziowy istnieje ({tc_res['count']} ścieżek łączy '{input_type}' z '{output_type}').",
+            "elapsed_ms": round((time.perf_counter() - start) * 1000, 3),
+        }
+
+    db = connect(db_path)
+    try:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='intent_records'").fetchone():
+            raise ValueError('Brak indeksu intencji. Uruchom: subactor-search index-intents')
+
+        sql = '''SELECT c.id, c.project, c.priority, c.body, p.path, p.head
+                 FROM intent_records c
+                 JOIN intent_projects p ON p.id = c.project'''
+        rows = db.execute(sql).fetchall()
+
+        def node_effect_level(effects):
+            if not effects:
+                return 0
+            return max(EFFECT_LEVELS.get(str(e).lower(), 3) for e in effects)
+
+        def parse_node(row):
+            b = json.loads(row['body'])
+            ins = list(dict.fromkeys(b.get('inputs', []) + b.get('inferred_inputs', [])))
+            outs = list(dict.fromkeys(b.get('outputs', []) + b.get('inferred_outputs', [])))
+            effects = b.get('effects', [])
+            return {
+                'id': row['id'],
+                'project': row['project'],
+                'priority': row['priority'],
+                'stage': b.get('stage', 'extract'),
+                'capabilities': b.get('capabilities', []),
+                'inputs': ins,
+                'outputs': outs,
+                'effects': effects,
+                'effect_level': node_effect_level(effects),
+                'description': b.get('description', ''),
+                'domain': b.get('domain', ''),
+            }
+
+        nodes = [parse_node(r) for r in rows]
+        if max_effect is not None:
+            max_eff_val = EFFECT_LEVELS.get(max_effect.lower().strip(), 3)
+            nodes = [n for n in nodes if n['effect_level'] <= max_eff_val]
+
+        def match_type(a, b):
+            al = a.lower()
+            bl = b.lower()
+            return fnmatch(al, bl) or fnmatch(bl, al)
+
+        # 1. Forward horizon (sources accepting input_type)
+        sources = [n for n in nodes if any(match_type(i, input_type) for i in n['inputs'])]
+        source_produced = sorted(set(out for s in sources for out in s['outputs']))
+
+        # 2. Backward horizon (sinks producing output_type)
+        sinks = [n for n in nodes if any(match_type(o, output_type) for o in n['outputs'])]
+        sink_required = sorted(set(inp for snk in sinks for inp in snk['inputs']))
+
+        # 3. Missing bridges: combinations of source_produced to sink_required
+        missing_bridges = []
+        for sp in source_produced:
+            for sr in sink_required:
+                if sp.lower() != sr.lower():
+                    missing_bridges.append({"from": sp, "to": sr})
+
+        # 4. Suggested adaptations: nodes in fleet that take a source type or produce a sink type
+        suggested_adaptations = []
+        seen_ad = set()
+        for n in nodes:
+            takes_src = [sp for sp in source_produced if any(match_type(ni, sp) for ni in n['inputs'])]
+            gives_snk = [sr for sr in sink_required if any(match_type(no, sr) for no in n['outputs'])]
+            if takes_src or gives_snk:
+                key = (n['project'], n['id'])
+                if key not in seen_ad:
+                    seen_ad.add(key)
+                    suggested_adaptations.append({
+                        "project": n['project'],
+                        "capabilities": n['capabilities'],
+                        "stage": n['stage'],
+                        "description": n['description'],
+                        "connects_source_types": takes_src,
+                        "connects_sink_types": gives_snk,
+                    })
+
+        # Summary prose
+        if not sources and not sinks:
+            summary = f"Brak w flocie projektów przyjmujących wejście '{input_type}' oraz brak generujących wyjście '{output_type}'."
+        elif not sources:
+            summary = f"Brak w flocie projektów przyjmujących wejście '{input_type}'. Znaleziono {len(sinks)} projektów docelowych."
+        elif not sinks:
+            summary = f"Znaleziono {len(sources)} projektów przyjmujących '{input_type}', ale brak projektów generujących wyjście '{output_type}'."
+        else:
+            summary = (
+                f"Luka w potoku: {len(sources)} projektów źródłowych produkuje typy [{', '.join(source_produced[:5])}], "
+                f"lecz {len(sinks)} projektów docelowych wymaga [{', '.join(sink_required[:5])}]. "
+                f"Brak bezpośredniego adaptera w grafie o głębokości do {max_depth}."
+            )
+
+        sources_summary = [
+            {"project": s["project"], "capabilities": s["capabilities"], "stage": s["stage"], "outputs": s["outputs"]}
+            for s in sources[:10]
+        ]
+        sinks_summary = [
+            {"project": snk["project"], "capabilities": snk["capabilities"], "stage": snk["stage"], "inputs": snk["inputs"]}
+            for snk in sinks[:10]
+        ]
+
+        return {
+            "schema": "subactor.pipeline/gap-diagnosis/v1",
+            "status": "gap_detected",
+            "has_gap": True,
+            "gap_detected": True,
+            "input": input_type,
+            "output": output_type,
+            "toolchains_count": 0,
+            "available_toolchains_count": 0,
+            "sources": sources_summary,
+            "sinks": sinks_summary,
+            "source_produced_types": source_produced,
+            "sink_required_types": sink_required,
+            "missing_bridges": missing_bridges[:20],
+            "suggested_adaptations": suggested_adaptations[:10],
+            "summary": summary,
+            "elapsed_ms": round((time.perf_counter() - start) * 1000, 3),
+        }
+    finally:
+        db.close()
+
+
+def format_gap_toon(gap: dict) -> str:
+    """Format pipeline gap diagnosis into Token-Oriented Object Notation (TOON) for LLMs."""
+    status = gap.get("status", "unknown")
+    inp = gap.get("input", "")
+    out = gap.get("output", "")
+    lines = [f"# toon: subactor.pipeline/gap-diagnosis/v1 | status: {status}"]
+    lines.append(f"GAP_DIAGNOSIS: {inp} -/-> {out}")
+    lines.append(f"GAP_STATUS: {status}")
+    if gap.get("summary"):
+        lines.append(f"SUM: {gap['summary']}")
+    src_types = gap.get("source_produced_types", [])
+    if src_types:
+        lines.append(f"SOURCE_TYPES: [{', '.join(src_types[:10])}]")
+    snk_types = gap.get("sink_required_types", [])
+    if snk_types:
+        lines.append(f"SINK_TYPES: [{', '.join(snk_types[:10])}]")
+    adaptations = gap.get("suggested_adaptations", [])
+    if adaptations:
+        lines.append(f"ADAPTATIONS[{len(adaptations)}]:")
+        for a in adaptations[:5]:
+            proj = a.get("project", "")
+            caps = ",".join(a.get("capabilities", []))
+            lines.append(f"  - {proj} ({caps})")
+    return "\n".join(lines)
 
 

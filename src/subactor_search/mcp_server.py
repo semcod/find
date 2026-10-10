@@ -15,7 +15,9 @@ from typing import Any, BinaryIO
 
 from .search import ask, format_toon as format_ask_toon, projects, status
 from .intent_search import (
+    diagnose_pipeline_gap,
     find_toolchains,
+    format_gap_toon,
     format_pipeline_plan,
     format_toolchain_mermaid,
     format_toolchain_toon,
@@ -125,6 +127,24 @@ TOOLS += (
             "additionalProperties": False,
         },
     },
+    {
+        "name": "diagnose_pipeline_gap",
+        "description": "Diagnose missing capability links between an input and output type when no pipeline exists.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "input": {"type": "string", "description": "Starting input type.", "minLength": 1, "maxLength": 100},
+                "output": {"type": "string", "description": "Target output type.", "minLength": 1, "maxLength": 100},
+                "max_depth": {"type": "integer", "description": "Maximum steps explored (1..3, default 2).", "minimum": 1, "maximum": 3},
+                "via": {"type": "string", "description": "Filter step by capability, project, or domain glob.", "maxLength": 100},
+                "stage": {"type": "string", "enum": ["extract", "validate", "generate", "execute"], "description": "Require stage anywhere in the exploration."},
+                "max_effect": {"type": "string", "enum": ["pure", "read", "write", "controlled-effects", "system-effects"], "description": "Maximum allowed effect level."},
+                "format": {"type": "string", "enum": ["json", "toon"]},
+            },
+            "required": ["input", "output"],
+            "additionalProperties": False,
+        },
+    },
 )
 TOOL_NAMES = frozenset(tool["name"] for tool in TOOLS)
 
@@ -231,6 +251,33 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             raise ValueError("plan_must_be_an_object")
         return simulate_pipeline_execution(plan)
 
+    if name == "diagnose_pipeline_gap":
+        args = _arguments(arguments, frozenset({"input", "output", "max_depth", "format", "via", "stage", "max_effect"}))
+        inp = args.get("input")
+        out = args.get("output")
+        if not isinstance(inp, str) or not inp.strip() or len(inp) > 100:
+            raise ValueError("input_must_be_1_to_100_characters")
+        if not isinstance(out, str) or not out.strip() or len(out) > 100:
+            raise ValueError("output_must_be_1_to_100_characters")
+        max_depth = args.get("max_depth", 2)
+        if isinstance(max_depth, bool) or not isinstance(max_depth, int) or not 1 <= max_depth <= 3:
+            raise ValueError("max_depth_must_be_1_to_3")
+        via = args.get("via")
+        if via is not None:
+            if not isinstance(via, str) or not via.strip() or len(via) > 100:
+                raise ValueError("via_must_be_1_to_100_characters")
+            via = via.strip()
+        stage = args.get("stage")
+        if stage is not None and stage not in {"extract", "validate", "generate", "execute"}:
+            raise ValueError("stage_must_be_extract_validate_generate_or_execute")
+        max_effect = args.get("max_effect")
+        if max_effect is not None and max_effect not in {"pure", "read", "write", "controlled-effects", "system-effects"}:
+            raise ValueError("invalid_max_effect")
+        fmt = args.get("format", "json")
+        if fmt not in {"json", "toon"}:
+            raise ValueError("format_must_be_json_or_toon")
+        return diagnose_pipeline_gap(db_path, inp, out, max_depth, via=via, stage=stage, max_effect=max_effect)
+
     _arguments(arguments, frozenset())
     return intent_schema() if name == "intent_schema" else status(db_path)
 
@@ -255,9 +302,11 @@ def _tool_response(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             "isError": True,
         }
     fmt = arguments.get("format", "json") if isinstance(arguments, dict) else "json"
-    if fmt == "toon" and name in {"search_projects", "search_intents", "find_toolchain"}:
+    if fmt == "toon" and name in {"search_projects", "search_intents", "find_toolchain", "diagnose_pipeline_gap"}:
         if name == "find_toolchain":
             text_content = format_toolchain_toon(payload)
+        elif name == "diagnose_pipeline_gap":
+            text_content = format_gap_toon(payload)
         elif name == "search_intents":
             text_content = format_intent_toon(payload)
         else:
