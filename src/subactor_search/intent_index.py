@@ -4,7 +4,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .indexer import discover, safe_file, digest, now, git, extract_profile, redact
+from .indexer import discover, safe_file, digest, now, git, extract_profile, redact, _snapshot_core
 from .intent_adapters import adapt, projected_description, VERSION as ADAPTER_VERSION
 from .intent_query import VERSION as VOCAB_VERSION
 from .intent_sources import declared_sources
@@ -39,15 +39,23 @@ def redact_values(value):
     return value
 
 
-def acquire_intents(item, previous_fingerprint=None):
+def acquire_intents(item, previous_fingerprint=None, snapshot=None):
     project, repo = item
     try:
         head, gaps = None, []
-        if (repo / '.git').exists():
+        if snapshot is not None and not getattr(snapshot, "errors", None):
             try:
-                head = git(repo, 'rev-parse', '--verify', 'HEAD', cap=256).decode().strip()
-            except ValueError:
-                gaps.append('head_unavailable')
+                head = snapshot.head
+                if head is None:
+                    gaps.append('head_unavailable')
+            except Exception:
+                snapshot = None
+        if snapshot is None:
+            if (repo / '.git').exists():
+                try:
+                    head = git(repo, 'rev-parse', '--verify', 'HEAD', cap=256).decode().strip()
+                except ValueError:
+                    gaps.append('head_unavailable')
         extra, configuration, configuration_gaps = declared_sources(repo)
         gaps.extend(configuration_gaps)
         sources = {path: {'path': path, 'format': 'auto'} for path in SOURCES}
@@ -116,8 +124,19 @@ def index_intents(db_path, root, organizations=(), workers=4):
     try:
         db.executescript(SCHEMA)
         prior = {row['id']: row['fingerprint'] for row in db.execute('SELECT id,fingerprint FROM intent_projects')}
+        snapshots_by_id = {}
+        core = _snapshot_core
+        if core is not None and projects:
+            try:
+                roots = [str(repo) for _, repo in projects]
+                snaps = core.snapshot_batch(roots, 10000, workers)
+                for (pid, _), snap in zip(projects, snaps):
+                    if snap is not None and not getattr(snap, "errors", None):
+                        snapshots_by_id[pid] = snap
+            except Exception:
+                snapshots_by_id = {}
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for result in pool.map(lambda item: acquire_intents(item, prior.get(item[0])), projects):
+            for result in pool.map(lambda item: acquire_intents(item, prior.get(item[0]), snapshots_by_id.get(item[0])), projects):
                 previous = db.execute('SELECT root,fingerprint,coverage FROM intent_projects WHERE id=?', (result['id'],)).fetchone()
                 if previous and previous['root'] != str(root):
                     raise ValueError('Project identity collision between roots; use separate databases')
