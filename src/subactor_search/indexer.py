@@ -29,7 +29,14 @@ def _load_snapshot_core():
     except ImportError:
         pass
     try:
-        base = Path(__file__).resolve().parents[2] / "packages" / "search-snapshot-core" / "target"
+        repo_root = Path(__file__).resolve().parents[2]
+        candidate_bases = [
+            repo_root / "packages" / "search-snapshot-core" / "target",
+        ]
+        # In a git worktree (.worktrees/<name>), compiled target lives in the primary checkout
+        if repo_root.parent.name == ".worktrees":
+            candidate_bases.append(repo_root.parent.parent / "packages" / "search-snapshot-core" / "target")
+
         patterns = [
             "libsearch_snapshot_core*.so",
             "libsearch_snapshot_core*.dylib",
@@ -37,11 +44,14 @@ def _load_snapshot_core():
             "*search_snapshot_core*.dll",
         ]
         libraries = []
-        for profile in ("release", "debug"):
-            profile_dir = base / profile
-            if profile_dir.is_dir():
-                for pat in patterns:
-                    libraries.extend(sorted(profile_dir.glob(pat)))
+        for base in candidate_bases:
+            for profile in ("release", "debug"):
+                profile_dir = base / profile
+                if profile_dir.is_dir():
+                    for pat in patterns:
+                        libraries.extend(sorted(profile_dir.glob(pat)))
+            if libraries:
+                break
         if not libraries:
             return None
         library = libraries[0]

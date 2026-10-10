@@ -21,6 +21,7 @@ from .intent_search import (
     format_toolchain_toon,
     format_toon as format_intent_toon,
     search_intents,
+    validate_pipeline_plan,
 )
 from .intent_query import intent_schema
 
@@ -90,6 +91,21 @@ TOOLS += (
                 "format": {"type": "string", "enum": ["json", "toon", "mermaid", "plan"]},
             },
             "required": ["input", "output"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "validate_pipeline_plan",
+        "description": "Validate a pipeline execution plan for topology, cycle freedom, type continuity and effect bounds.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "plan": {
+                    "type": "object",
+                    "description": "Pipeline execution plan object matching schema subactor.pipeline/plan/v1.",
+                },
+            },
+            "required": ["plan"],
             "additionalProperties": False,
         },
     },
@@ -184,6 +200,13 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
         if fmt == "plan":
             return format_pipeline_plan(result)
         return result
+
+    if name == "validate_pipeline_plan":
+        args = _arguments(arguments, frozenset({"plan"}))
+        plan = args.get("plan")
+        if not isinstance(plan, dict):
+            raise ValueError("plan_must_be_an_object")
+        return validate_pipeline_plan(plan)
 
     _arguments(arguments, frozenset())
     return intent_schema() if name == "intent_schema" else status(db_path)
