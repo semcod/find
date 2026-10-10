@@ -11,7 +11,14 @@ from urllib.parse import parse_qs, urlsplit
 
 from .intent_index import index_intents
 from .intent_query import intent_schema
-from .intent_search import find_toolchains, format_toolchain_toon, format_toon as format_intent_toon, search_intents
+from .intent_search import (
+    find_toolchains,
+    format_pipeline_plan,
+    format_toolchain_mermaid,
+    format_toolchain_toon,
+    format_toon as format_intent_toon,
+    search_intents,
+)
 from .indexer import index_fleet
 from .mcp_server import run_stdio
 from .search import ask, format_toon as format_ask_toon, projects, status
@@ -40,8 +47,8 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                 values = parse_qs(url.query, max_num_fields=10)
                 get = lambda key, default="": values.get(key, [default])[0]
                 fmt = get("format", "json")
-                if fmt not in {"json", "toon"}:
-                    raise ValueError("format = json|toon")
+                if fmt not in {"json", "toon", "mermaid", "plan"}:
+                    raise ValueError("format = json|toon|mermaid|plan")
                 if url.path == "/health":
                     result = status(db_path)
                 elif url.path == "/search":
@@ -63,9 +70,18 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                         raise ValueError("Wymagane parametry: input i output")
                     max_depth = int(get("max_depth", "2"))
                     limit = int(get("limit", "10"))
-                    result = find_toolchains(db_path, inp, out, max_depth, limit)
+                    via = get("via") or None
+                    stage = get("stage") or None
+                    max_effect = get("max_effect") or None
+                    result = find_toolchains(db_path, inp, out, max_depth, limit, via=via, stage=stage, max_effect=max_effect)
                     if fmt == "toon":
                         self.reply(200, format_toolchain_toon(result), content_type="text/plain; charset=utf-8")
+                        return
+                    if fmt == "mermaid":
+                        self.reply(200, format_toolchain_mermaid(result), content_type="text/vnd.mermaid; charset=utf-8")
+                        return
+                    if fmt == "plan":
+                        self.reply(200, format_pipeline_plan(result))
                         return
                 elif url.path == "/projects":
                     result = projects(db_path, get("pattern", "*"), int(get("limit", "100")))
@@ -160,8 +176,13 @@ def main(argv=None):
     tc_cmd.add_argument("--output", "-o", required=True, help="Target output type (e.g. documentation)")
     tc_cmd.add_argument("--max-depth", type=int, default=2, choices=[1, 2, 3], help="Max steps (default: 2)")
     tc_cmd.add_argument("--limit", type=int, default=10, help="Max results (default: 10)")
+    tc_cmd.add_argument("--via", help="Filter by capability, project, or domain glob (e.g. dsl-* or *manifest*)")
+    tc_cmd.add_argument("--stage", choices=["extract", "validate", "generate", "execute"], help="Require stage in pipeline")
+    tc_cmd.add_argument("--max-effect", choices=["pure", "read", "write", "controlled-effects", "system-effects"], help="Maximum allowed effect level")
     tc_cmd.add_argument("--json", action="store_true")
     tc_cmd.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
+    tc_cmd.add_argument("--mermaid", action="store_true", help="Output in Mermaid flowchart LR diagram format")
+    tc_cmd.add_argument("--plan", action="store_true", help="Export as structured pipeline execution plan JSON")
     listing = commands.add_parser("projects", help="Machine-readable project map")
     listing.add_argument("--pattern", default="*")
     listing.add_argument("--limit", type=int, default=10000)
@@ -206,7 +227,16 @@ def main(argv=None):
                 print("Snapshot deklaracji i raportów; działanie projektu nie zostało zweryfikowane.")
                 return 0
         elif args.command == "toolchain":
-            result = find_toolchains(args.db, args.input, args.output, args.max_depth, args.limit)
+            result = find_toolchains(
+                args.db, args.input, args.output, args.max_depth, args.limit,
+                via=args.via, stage=args.stage, max_effect=args.max_effect,
+            )
+            if args.mermaid:
+                print(format_toolchain_mermaid(result))
+                return 0
+            if args.plan:
+                print(json.dumps(format_pipeline_plan(result), ensure_ascii=False, indent=2))
+                return 0
             if args.toon:
                 print(format_toolchain_toon(result))
                 return 0
