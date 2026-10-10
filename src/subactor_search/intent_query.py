@@ -13,7 +13,7 @@ from .query import fold
 
 VERSION = "intent-vocabulary/v3"
 INTENT_URI = "search://intent/query"
-QUERY_FIELDS = {"capability", "project", "org", "input", "output", "effect", "limit", "io", "text"}
+QUERY_FIELDS = {"capability", "project", "org", "input", "output", "effect", "limit", "io", "text", "domain"}
 # Every group must match. These rules describe capabilities, independently of
 # repository identity. Explicit contracts can add other canonical capability IDs.
 VOCABULARY = {
@@ -78,6 +78,7 @@ class IntentQuery:
     capabilities: tuple = ()
     project: str = "*"
     org: str = "*"
+    domain: str = ""
     input: str = ""
     output: str = ""
     effect: str = ""
@@ -88,7 +89,7 @@ class IntentQuery:
 
     def fields(self):
         fields = {"capability": ",".join(self.capabilities), "project": self.project,
-                  "org": self.org, "input": self.input, "output": self.output,
+                  "org": self.org, "domain": self.domain, "input": self.input, "output": self.output,
                   "effect": self.effect, "limit": str(self.limit)}
         if self.text:
             fields["text"] = self.text
@@ -138,7 +139,7 @@ def compile_intent(text, mode="auto"):
             (token.partition(":")[0], token.partition(":")[2]) for token in shlex.split(text)]
         for key, value in fields:
             if key not in QUERY_FIELDS:
-                raise ValueError("Intent DSL: capability:, project:, org:, input:, output:, effect:, limit:, io:, text:.")
+                raise ValueError("Intent DSL: capability:, project:, org:, domain:, input:, output:, effect:, limit:, io:, text:.")
             if key in seen or not value:
                 raise ValueError("Puste lub powtórzone pole: " + key)
             seen.add(key)
@@ -183,8 +184,8 @@ def compile_intent(text, mode="auto"):
             raise ValueError("Odwrotny kierunek konwersji nie jest wspieraną intencją NL.")
         query.capabilities = tuple(concepts(normalized))
         query.mode = "nl"
-    if not query.capabilities and not query.text:
-        raise ValueError("Nie rozpoznano wspieranej intencji. Zobacz intent-schema lub podaj capability: lub jawne leksykalne text:.")
+    if not query.capabilities and not query.text and not query.domain:
+        raise ValueError("Nie rozpoznano wspieranej intencji. Zobacz intent-schema lub podaj capability:, domain: lub jawne leksykalne text:.")
     return query
 
 

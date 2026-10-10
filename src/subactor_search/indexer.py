@@ -69,7 +69,7 @@ LANGS = {".py": "Python", ".js": "JavaScript", ".mjs": "JavaScript", ".ts": "Typ
          ".rb": "Ruby", ".cs": "C#", ".sh": "Shell", ".cpp": "C++"}
 TEXT = set(LANGS) | {".md", ".rst", ".txt", ".json", ".toml", ".yaml", ".yml",
                           ".proto", ".sql", ".graphql", ".toon", ".less", ".aql", ".doql"}
-IMPORTANT = {"readme.md": 0, "pyproject.toml": 1, "package.json": 1, "cargo.toml": 1,
+IMPORTANT = {"readme.md": 0, "sumd.md": 0, "pyproject.toml": 1, "package.json": 1, "cargo.toml": 1,
              "go.mod": 1, "dockerfile": 2, "makefile": 2, "requirements.txt": 2,
              "compose.yaml": 2, "docker-compose.yml": 2}
 REPORT_PATHS = [
@@ -78,6 +78,7 @@ REPORT_PATHS = [
     ".nlp2dsl/registry/environment.json", ".nlp2dsl/registry/environment.yaml",
     ".nlp2dsl/registry/environment.doql.less",
     "docs/usermanual.yaml", "usermanual.yaml", "docs/USER_MANUAL.md", "USER_MANUAL.md",
+    "SUMD.md", "sumd.md", "docs/SUMD.md", "docs/sumd.md",
     ".governance/manifest.json", ".governance/package-manifest.json",
     "logs.contract.json", "AUTONOMOUS_MERGE.md", "worktree-guard.yaml",
 ]
