@@ -13,8 +13,8 @@ from io import StringIO
 from subactor_search.__main__ import main, make_server
 from subactor_search.intent_index import index_intents
 from subactor_search.intent_adapters import DocumentLines, adapt, evidence
-from subactor_search.intent_query import compile_intent
-from subactor_search.intent_search import search_intents
+from subactor_search.intent_query import compile_intent, intent_schema
+from subactor_search.intent_search import find_toolchains, format_toolchain_toon, search_intents
 from subactor_search.mcp_server import handle_message
 from subactor_search.storage import connect
 
@@ -382,4 +382,126 @@ Compile natural language to DSL workflows.
         }, self.db)
         self.assertIn('# toon: subactor.search/intent-result/v1', mcp_res['result']['content'][0]['text'])
         self.assertEqual(mcp_res['result']['structuredContent']['status'], 'ok')
+
+    def test_stage_filtering_and_schema(self):
+        schema = intent_schema()
+        self.assertEqual(schema["stages"], ["execute", "extract", "generate", "validate"])
+
+        # DSL compile stage
+        q_gen = compile_intent("stage:generate")
+        self.assertEqual(q_gen.stage, "generate")
+        q_glob = compile_intent("stage:gen*")
+        self.assertEqual(q_glob.stage, "gen*")
+        with self.assertRaises(ValueError):
+            compile_intent("stage:invalid_stage_name")
+
+        # NL compile stage
+        q_nl = compile_intent("etap: walidacja", mode="nl")
+        self.assertEqual(q_nl.stage, "validate")
+        q_nl2 = compile_intent("stage: extract", mode="nl")
+        self.assertEqual(q_nl2.stage, "extract")
+
+        # Search with stage filter
+        hit_gen = search_intents(self.db, "stage:generate")
+        self.assertEqual(hit_gen["status"], "ok")
+        self.assertEqual(hit_gen["results"][0]["project"], "any-owner/opaque-name")
+        self.assertEqual(hit_gen["results"][0]["match"]["stage"], "generate")
+
+        hit_ext = search_intents(self.db, "stage:extract")
+        self.assertEqual(hit_ext["status"], "no_evidence")
+
+    def test_toolchain_composition_search(self):
+        # Set up second repository with dsl-comparison
+        repo2 = self.root / "wellmanifest" / "diff-dsl"
+        repo2.mkdir(parents=True, exist_ok=True)
+        manifest2 = {
+            "schema": "wellmanifest.dsl/manifest/v1",
+            "id": "diff-dsl",
+            "purpose": "Compare DSLs and find composition opportunities",
+            "domain": "dsl-analysis",
+            "semantics": {"effectModel": "pure"},
+        }
+        (repo2 / "dsl-manifest.json").write_text(json.dumps(manifest2))
+        index_intents(self.db, self.root)
+
+        # Depth 1 match: natural-language -> dsl
+        d1 = find_toolchains(self.db, "natural-language", "dsl", max_depth=1)
+        self.assertEqual(d1["status"], "ok")
+        self.assertEqual(d1["count"], 1)
+        self.assertEqual(d1["toolchains"][0]["length"], 1)
+        self.assertEqual(d1["toolchains"][0]["stages"], ["generate"])
+
+        # Depth 2 match: natural-language -> dsl-manifest -> compatibility-report
+        d2 = find_toolchains(self.db, "natural-language", "compatibility-report", max_depth=2)
+        self.assertEqual(d2["status"], "ok")
+        self.assertEqual(d2["count"], 1)
+        tc = d2["toolchains"][0]
+        self.assertEqual(tc["length"], 2)
+        self.assertEqual(tc["stages"], ["generate", "validate"])
+        self.assertEqual(tc["connections"], [{"from_step": 1, "to_step": 2, "type": "dsl-manifest"}])
+        self.assertEqual(tc["steps"][0]["project"], "any-owner/opaque-name")
+        self.assertEqual(tc["steps"][1]["project"], "wellmanifest/diff-dsl")
+
+        # Invalid arguments
+        with self.assertRaises(ValueError):
+            find_toolchains(self.db, "", "compatibility-report")
+        with self.assertRaises(ValueError):
+            find_toolchains(self.db, "natural-language", "", max_depth=0)
+        with self.assertRaises(ValueError):
+            find_toolchains(self.db, "natural-language", "output", max_depth=4)
+
+        # TOON format
+        toon = format_toolchain_toon(d2)
+        self.assertIn("# toon: subactor.search/toolchain-result/v1", toon)
+        self.assertIn("I: natural-language -> O: compatibility-report", toon)
+        self.assertIn("TC[1]:", toon)
+        self.assertIn("1. [generate] any-owner/opaque-name:", toon)
+        self.assertIn("2. [validate] wellmanifest/diff-dsl:", toon)
+
+        # CLI toolchain command
+        out_cli = StringIO()
+        with redirect_stdout(out_cli):
+            self.assertEqual(
+                main(["--db", str(self.db), "toolchain", "-i", "natural-language", "-o", "compatibility-report", "--toon"]),
+                0,
+            )
+        self.assertIn("# toon: subactor.search/toolchain-result/v1", out_cli.getvalue())
+
+        # HTTP GET /toolchain
+        server = make_server(self.db, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/toolchain?" + urlencode(
+                {"input": "natural-language", "output": "compatibility-report", "format": "toon"}
+            )
+            with urlopen(url) as response:
+                self.assertEqual(response.status, 200)
+                body = response.read().decode("utf-8")
+                self.assertIn("# toon: subactor.search/toolchain-result/v1", body)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        # MCP find_toolchain
+        mcp_res = handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "find_toolchain",
+                    "arguments": {
+                        "input": "natural-language",
+                        "output": "compatibility-report",
+                        "format": "toon",
+                    },
+                },
+            },
+            self.db,
+        )
+        self.assertIn("# toon: subactor.search/toolchain-result/v1", mcp_res["result"]["content"][0]["text"])
+        self.assertEqual(mcp_res["result"]["structuredContent"]["status"], "ok")
+        self.assertEqual(mcp_res["result"]["structuredContent"]["count"], 1)
 

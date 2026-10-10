@@ -1,4 +1,5 @@
 """Typed retrieval over evidence records, independent of the full-text index."""
+from fnmatch import fnmatch
 import json
 import time
 from pathlib import Path
@@ -43,6 +44,9 @@ def search_intents(db_path, text, mode='auto'):
         if query.domain:
             sql += " AND json_extract(c.body, '$.domain') GLOB ?"
             params.append(query.domain)
+        if query.stage:
+            sql += " AND json_extract(c.body, '$.stage') GLOB ?"
+            params.append(query.stage)
         for field, value in [('inputs', query.input), ('outputs', query.output), ('effects', query.effect)]:
             if value:
                 # I/O types projected from the vocabulary stay explicitly marked as inferred.
@@ -71,7 +75,7 @@ def search_intents(db_path, text, mode='auto'):
                 break
         return {'schema': 'subactor.search/intent-result/v1', 'status': 'ok' if results else 'no_evidence',
                 'retrieval': {'basis': ('capability_and_lexical_tokens' if query.capabilities else 'lexical_tokens')
-                              if terms else ('capability_conjunction' if query.capabilities else 'domain_filter'),
+                              if terms else ('capability_conjunction' if query.capabilities else ('stage_filter' if query.stage else 'domain_filter')),
                               'terms': list(terms), 'semantic_equivalence_verified': False},
                 'dsl': query.dsl(), 'uri': query.uri(), 'query': query.to_dict(), 'results': results,
                 'elapsed_ms': round((time.perf_counter() - start) * 1000, 3),
@@ -97,10 +101,200 @@ def format_toon(result: dict) -> str:
         caps = ",".join(m.get("capabilities", [])) or "-"
         lines.append(f"  - P: {hit.get('project', '')}")
         lines.append(f"    C: {caps}")
+        if m.get("stage"):
+            lines.append(f"    S: {m['stage']}")
         if m.get("domain"):
             lines.append(f"    O: {m['domain']}")
         desc = m.get("description", "").replace("\n", " ").strip()
         lines.append(f"    D: {desc}")
         lines.append(f"    E: {ev.get('path', '')}#L{ev.get('line_start', 1)} | sha256:{ev.get('sha256', '')[:16]}...")
+    return "\n".join(lines)
+
+
+def find_toolchains(db_path, input_type, output_type, max_depth=2, limit=10):
+    start = time.perf_counter()
+    if not isinstance(input_type, str) or not input_type.strip() or len(input_type) > 100:
+        raise ValueError("input musi mieć 1..100 znaków.")
+    if not isinstance(output_type, str) or not output_type.strip() or len(output_type) > 100:
+        raise ValueError("output musi mieć 1..100 znaków.")
+    if isinstance(max_depth, bool) or not isinstance(max_depth, int) or not 1 <= max_depth <= 3:
+        raise ValueError("max_depth = 1..3")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
+        raise ValueError("limit = 1..20")
+
+    db = connect(db_path)
+    try:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='intent_records'").fetchone():
+            raise ValueError('Brak indeksu intencji. Uruchom: subactor-search index-intents')
+
+        sql = '''SELECT c.id, c.project, c.priority, c.body, p.path, p.head
+                 FROM intent_records c
+                 JOIN intent_projects p ON p.id = c.project'''
+        rows = db.execute(sql).fetchall()
+
+        STAGE_ORDER = {"extract": 1, "validate": 2, "generate": 3, "execute": 4}
+
+        def parse_node(row):
+            b = json.loads(row['body'])
+            ins = list(dict.fromkeys(b.get('inputs', []) + b.get('inferred_inputs', [])))
+            outs = list(dict.fromkeys(b.get('outputs', []) + b.get('inferred_outputs', [])))
+            ev = b.get('evidence', {})
+            ev_uri = (Path(row['path']) / ev['path']).as_uri() + '#L' + str(ev.get('line_start', 1)) if 'path' in ev else ''
+            return {
+                'id': row['id'],
+                'project': row['project'],
+                'priority': row['priority'],
+                'stage': b.get('stage', 'extract'),
+                'capabilities': b.get('capabilities', []),
+                'inputs': ins,
+                'outputs': outs,
+                'description': b.get('description', ''),
+                'domain': b.get('domain', ''),
+                'evidence': {**ev, 'uri': ev_uri} if ev else {},
+            }
+
+        nodes = [parse_node(r) for r in rows]
+
+        def match_type(val, pattern):
+            return fnmatch(val.lower(), pattern.lower())
+
+        start_nodes = [n for n in nodes if any(match_type(i, input_type) for i in n['inputs'])]
+        end_nodes = [n for n in nodes if any(match_type(o, output_type) for o in n['outputs'])]
+
+        candidates = []
+        seen = set()
+
+        def make_step(node, step_idx, step_in, step_out):
+            return {
+                'step': step_idx,
+                'project': node['project'],
+                'stage': node['stage'],
+                'capabilities': node['capabilities'],
+                'inputs': node['inputs'],
+                'outputs': node['outputs'],
+                'connected_input': step_in,
+                'connected_output': step_out,
+                'description': node['description'],
+                'evidence': node['evidence'],
+            }
+
+        # Depth 1:
+        for node in start_nodes:
+            if any(match_type(o, output_type) for o in node['outputs']):
+                key = (1, node['project'], node['id'])
+                if key not in seen:
+                    seen.add(key)
+                    candidates.append({
+                        'length': 1,
+                        'stages': [node['stage']],
+                        'connections': [],
+                        'steps': [make_step(node, 1, input_type, output_type)],
+                        'priority': node['priority'],
+                        'regressive': 0,
+                    })
+
+        # Depth 2:
+        if max_depth >= 2:
+            for a in start_nodes:
+                for b in end_nodes:
+                    if a['id'] == b['id']:
+                        continue
+                    shared = [o for o in a['outputs'] if any(match_type(bi, o) for bi in b['inputs'])]
+                    if shared:
+                        mid = shared[0]
+                        key = (2, a['id'], b['id'], mid)
+                        if key not in seen:
+                            seen.add(key)
+                            reg = 1 if STAGE_ORDER.get(b['stage'], 2) < STAGE_ORDER.get(a['stage'], 2) else 0
+                            candidates.append({
+                                'length': 2,
+                                'stages': [a['stage'], b['stage']],
+                                'connections': [{'from_step': 1, 'to_step': 2, 'type': mid}],
+                                'steps': [
+                                    make_step(a, 1, input_type, mid),
+                                    make_step(b, 2, mid, output_type),
+                                ],
+                                'priority': a['priority'] + b['priority'],
+                                'regressive': reg,
+                            })
+
+        # Depth 3:
+        if max_depth >= 3:
+            for a in start_nodes:
+                for m in nodes:
+                    if m['id'] == a['id']:
+                        continue
+                    shared_am = [o for o in a['outputs'] if any(match_type(mi, o) for mi in m['inputs'])]
+                    if not shared_am:
+                        continue
+                    mid1 = shared_am[0]
+                    for b in end_nodes:
+                        if b['id'] == m['id'] or b['id'] == a['id']:
+                            continue
+                        shared_mb = [o for o in m['outputs'] if any(match_type(bi, o) for bi in b['inputs'])]
+                        if not shared_mb:
+                            continue
+                        mid2 = shared_mb[0]
+                        key = (3, a['id'], m['id'], b['id'], mid1, mid2)
+                        if key not in seen:
+                            seen.add(key)
+                            reg = (1 if STAGE_ORDER.get(m['stage'], 2) < STAGE_ORDER.get(a['stage'], 2) else 0) + \
+                                  (1 if STAGE_ORDER.get(b['stage'], 2) < STAGE_ORDER.get(m['stage'], 2) else 0)
+                            candidates.append({
+                                'length': 3,
+                                'stages': [a['stage'], m['stage'], b['stage']],
+                                'connections': [
+                                    {'from_step': 1, 'to_step': 2, 'type': mid1},
+                                    {'from_step': 2, 'to_step': 3, 'type': mid2},
+                                ],
+                                'steps': [
+                                    make_step(a, 1, input_type, mid1),
+                                    make_step(m, 2, mid1, mid2),
+                                    make_step(b, 3, mid2, output_type),
+                                ],
+                                'priority': a['priority'] + m['priority'] + b['priority'],
+                                'regressive': reg,
+                            })
+
+        candidates.sort(key=lambda c: (c['length'], c['regressive'], -c['priority']))
+        toolchains = [{k: v for k, v in c.items() if k not in ('regressive', 'priority')}
+                      for c in candidates[:limit]]
+
+        return {
+            'schema': 'subactor.search/toolchain-result/v1',
+            'status': 'ok' if toolchains else 'no_toolchain',
+            'input': input_type,
+            'output': output_type,
+            'max_depth': max_depth,
+            'count': len(toolchains),
+            'elapsed_ms': round((time.perf_counter() - start) * 1000, 3),
+            'toolchains': toolchains,
+        }
+    finally:
+        db.close()
+
+
+def format_toolchain_toon(result: dict) -> str:
+    """Format toolchain composition search result into TOON for LLMs."""
+    toolchains = result.get("toolchains", [])
+    status = result.get("status", "unknown")
+    inp = result.get("input", "")
+    out = result.get("output", "")
+    lines = [f"# toon: subactor.search/toolchain-result/v1 | status: {status} | count: {len(toolchains)}"]
+    lines.append(f"I: {inp} -> O: {out}")
+    lines.append(f"TC[{len(toolchains)}]:")
+    for tc in toolchains:
+        stages = " -> ".join(tc.get("stages", []))
+        lines.append(f"  - L: {tc['length']} | stages: {stages}")
+        for s in tc.get("steps", []):
+            cap = s["capabilities"][0] if s.get("capabilities") else "-"
+            in_s = s.get("connected_input", ",".join(s.get("inputs", [])))
+            out_s = s.get("connected_output", ",".join(s.get("outputs", [])))
+            lines.append(f"    {s['step']}. [{s['stage']}] {s['project']}: {cap} ({in_s} -> {out_s})")
+            desc = s.get("description", "").replace("\n", " ").strip()
+            lines.append(f"       D: {desc}")
+            ev = s.get("evidence", {})
+            if ev.get("path"):
+                lines.append(f"       E: {ev.get('path')}#L{ev.get('line_start', 1)}")
     return "\n".join(lines)
 

@@ -18,7 +18,7 @@ from .intent_contracts import project_catalog
 from .indexer import redact
 from .intent_query import VOCABULARY, concepts
 
-VERSION = "intent-adapters/v4"
+VERSION = "intent-adapters/v5"
 MAX_RECORDS = 512
 
 
@@ -94,13 +94,34 @@ def evidence(doc, selector="", needle=""):
 
 
 def record(doc, description, *, source_schema, selector="", capabilities=None,
-           inputs=(), outputs=(), effects=(), domain="", commands=(), priority=1, target=None, allow_unmapped=False):
+           inputs=(), outputs=(), effects=(), domain="", stage="", commands=(), priority=1, target=None, allow_unmapped=False):
     inferred = concepts(description) if capabilities is None else list(capabilities)
     if not inferred and not allow_unmapped:
         return None
+    if not stage:
+        for c in inferred:
+            if c in VOCABULARY and "stage" in VOCABULARY[c]:
+                stage = VOCABULARY[c]["stage"]
+                break
+    if not stage:
+        desc_lower = description.lower()
+        if any(w in desc_lower for w in ("validat", "walid", "sprawdz", "test", "check", "verify", "weryfik")):
+            stage = "validate"
+        elif any(w in desc_lower for w in ("gener", "tworz", "build", "buduj", "compil", "kompil", "emit")):
+            stage = "generate"
+        elif any(w in desc_lower for w in ("execut", "wykon", "run", "uruchom", "apply", "zastosuj")):
+            stage = "execute"
+        elif any(w in desc_lower for w in ("extract", "ekstrak", "analy", "analiz", "search", "szuk", "find", "znajd")):
+            stage = "extract"
+        elif source_schema == "intract.scan":
+            stage = "validate"
+        elif source_schema == "code2schema.SchemaIR":
+            stage = "extract"
+        else:
+            stage = "extract"
     return {"capabilities": sorted(set(inferred)), "description": redact(description)[:1200],
             "inputs": list(inputs), "outputs": list(outputs), "effects": list(effects),
-            "domain": domain, "commands": list(commands), "source_schema": source_schema,
+            "domain": domain, "stage": stage, "commands": list(commands), "source_schema": source_schema,
             "basis": "declared" if source_schema != "code2schema.SchemaIR" else "analyzer_report",
             "verified_runtime": False, "priority": priority, "target": target,
             "evidence": evidence(doc, selector, description)}
@@ -179,7 +200,7 @@ def adapt(doc):
                     cap = q.get("id") or concepts(q["description"])
                     caps = [cap] if isinstance(cap, str) else list(cap)
                     rec = record(doc, q["description"], source_schema="wellmanifest.usermanual/v1",
-                                 selector=f"/queries/{i}", capabilities=caps, priority=4,
+                                 selector=f"/queries/{i}", capabilities=caps, stage="extract", priority=4,
                                  commands=[q.get("endpoint", "")] if q.get("endpoint") else [])
                     if rec:
                         records.append(rec)
@@ -188,7 +209,7 @@ def adapt(doc):
                     cap = c.get("id") or concepts(c["description"])
                     caps = [cap] if isinstance(cap, str) else list(cap)
                     rec = record(doc, c["description"], source_schema="wellmanifest.usermanual/v1",
-                                 selector=f"/commands/{i}", capabilities=caps, priority=4,
+                                 selector=f"/commands/{i}", capabilities=caps, stage="execute", priority=4,
                                  commands=[c.get("endpoint", "")] if c.get("endpoint") else [])
                     if rec:
                         records.append(rec)
@@ -280,9 +301,10 @@ def adapt(doc):
                 if not isinstance(description, str) or role not in {"query", "command", "orchestrator", "unknown"}:
                     continue
                 keys = concepts(description) + ["cqrs." + role]
+                fn_stage = "execute" if role == "command" else ("validate" if role == "orchestrator" else "extract")
                 records.append(record(doc, description, source_schema="code2schema.SchemaIR",
                                       selector=f"/modules/{mi}/functions/{fi}", capabilities=keys,
-                                      effects=strings(function.get("side_effects")), priority=3,
+                                      effects=strings(function.get("side_effects")), stage=fn_stage, priority=3,
                                       target={"reported_file": str(module.get("path", ""))[:300],
                                               "symbol": function["name"][:200], "source_verified": False}))
         if len(modules) > MAX_RECORDS:

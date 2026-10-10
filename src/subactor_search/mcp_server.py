@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from .search import ask, format_toon as format_ask_toon, projects, status
-from .intent_search import format_toon as format_intent_toon, search_intents
+from .intent_search import find_toolchains, format_toolchain_toon, format_toon as format_intent_toon, search_intents
 from .intent_query import intent_schema
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2024-11-05")
@@ -67,6 +67,22 @@ TOOLS += (
     {**TOOLS[0], "name": "search_intents", "description": "Find typed declared capabilities with source hashes; PL/EN controlled vocabulary or capability DSL. Read-only."},
     {"name": "intent_schema", "description": "Supported intent capabilities, filters and interpretation limits.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {
+        "name": "find_toolchain",
+        "description": "Find multi-step composition toolchains connecting an input type to an output type.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "input": {"type": "string", "description": "Starting input type (e.g. source-code, natural-language).", "minLength": 1, "maxLength": 100},
+                "output": {"type": "string", "description": "Target output type (e.g. documentation, compatibility-report).", "minLength": 1, "maxLength": 100},
+                "max_depth": {"type": "integer", "description": "Maximum steps in the chain (1..3, default 2).", "minimum": 1, "maximum": 3},
+                "limit": {"type": "integer", "description": "Maximum number of toolchains to return (1..20, default 10).", "minimum": 1, "maximum": 20},
+                "format": {"type": "string", "enum": ["json", "toon"]},
+            },
+            "required": ["input", "output"],
+            "additionalProperties": False,
+        },
+    },
 )
 TOOL_NAMES = frozenset(tool["name"] for tool in TOOLS)
 
@@ -126,6 +142,25 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             raise ValueError("limit_must_be_1_to_10000")
         return {"projects": projects(db_path, pattern, limit)}
 
+    if name == "find_toolchain":
+        args = _arguments(arguments, frozenset({"input", "output", "max_depth", "limit", "format"}))
+        inp = args.get("input")
+        out = args.get("output")
+        if not isinstance(inp, str) or not inp.strip() or len(inp) > 100:
+            raise ValueError("input_must_be_1_to_100_characters")
+        if not isinstance(out, str) or not out.strip() or len(out) > 100:
+            raise ValueError("output_must_be_1_to_100_characters")
+        max_depth = args.get("max_depth", 2)
+        if isinstance(max_depth, bool) or not isinstance(max_depth, int) or not 1 <= max_depth <= 3:
+            raise ValueError("max_depth_must_be_1_to_3")
+        limit = args.get("limit", 10)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
+            raise ValueError("limit_must_be_1_to_20")
+        fmt = args.get("format", "json")
+        if fmt not in {"json", "toon"}:
+            raise ValueError("format_must_be_json_or_toon")
+        return find_toolchains(db_path, inp, out, max_depth, limit)
+
     _arguments(arguments, frozenset())
     return intent_schema() if name == "intent_schema" else status(db_path)
 
@@ -150,8 +185,13 @@ def _tool_response(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             "isError": True,
         }
     fmt = arguments.get("format", "json") if isinstance(arguments, dict) else "json"
-    if fmt == "toon" and name in {"search_projects", "search_intents"}:
-        text_content = format_intent_toon(payload) if name == "search_intents" else format_ask_toon(payload)
+    if fmt == "toon" and name in {"search_projects", "search_intents", "find_toolchain"}:
+        if name == "find_toolchain":
+            text_content = format_toolchain_toon(payload)
+        elif name == "search_intents":
+            text_content = format_intent_toon(payload)
+        else:
+            text_content = format_ask_toon(payload)
     else:
         text_content = json.dumps(payload, ensure_ascii=False)
     return {
