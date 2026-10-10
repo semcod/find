@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 
 from .intent_query import compile_intent, lexical_terms
+from .query import fold
 from .storage import connect
 
 
@@ -17,6 +18,9 @@ def search_intents(db_path, text, mode='auto'):
         terms = lexical_terms(query.text)
         if terms:
             def lexical_match(body):
+                folded_body = fold(body)
+                if not all(term in folded_body for term in terms):
+                    return 0
                 record = json.loads(body)
                 words = set(lexical_terms(record.get('description', '') + ' ' + record.get('operation_uri', '')))
                 return int(all(term in words for term in terms))
