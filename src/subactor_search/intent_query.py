@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .query import fold
 
-VERSION = "intent-vocabulary/v3"
+VERSION = "intent-vocabulary/v4"
 INTENT_URI = "search://intent/query"
 QUERY_FIELDS = {"capability", "project", "org", "input", "output", "effect", "limit", "io", "text", "domain"}
 # Every group must match. These rules describe capabilities, independently of
@@ -24,12 +24,46 @@ VOCABULARY = {
                    r"\b(compil\w*|translat\w*|transform\w*|convert\w*|generat\w*|przetwarz\w*|przekszt\w*|(?:prze)?tlumacz\w*|zamien\w*|konwert\w*)"],
         "inputs": ["natural-language"], "outputs": ["dsl"],
     },
+    "nl-to-cmd": {
+        "label": "Natural language to shell, CLI and domain-specific commands",
+        "groups": [r"\b(natural\s+language|nlp|nl|opis\w*|jezyk\w*\s+natural\w*)",
+                   r"\b(command\w*|polecen\w*|komend\w*|cli|shell|bash|terminal\w*)",
+                   r"\b(compil\w*|translat\w*|transform\w*|convert\w*|gener\w*|przetwarz\w*|przekszt\w*|(?:prze)?tlumacz\w*|zamien\w*|konwert\w*|tworz\w*)"],
+        "inputs": ["natural-language"], "outputs": ["commands"],
+    },
+    "nl-to-uri": {
+        "label": "Natural language to action URI and process routing",
+        "groups": [r"\b(natural\s+language|nlp|nl|opis\w*|jezyk\w*\s+natural\w*)",
+                   r"\b(uri|action\s+uri|routing\w*|proces\w*\s+uri)",
+                   r"\b(resolv\w*|compil\w*|translat\w*|transform\w*|convert\w*|gener\w*|przetwarz\w*|przekszt\w*|(?:prze)?tlumacz\w*|zamien\w*|konwert\w*)"],
+        "inputs": ["natural-language"], "outputs": ["uri"],
+    },
     "code-to-schema": {
         "label": "Code to schemas, API contracts and architecture graph",
         "groups": [r"\b(code|python\w*|kod\w*|ast)\b",
                    r"\b(schema\w*|schemat\w*|cqrs|kontrakt\w*|contracts?|call\s+graph|graf\w*)",
                    r"\b(extract\w*|analy\w*|transform\w*|convert\w*|generat\w*|wydob\w*|przekszt\w*|analiz\w*)"],
         "inputs": ["source-code"], "outputs": ["schema", "architecture-graph"],
+    },
+    "code-to-flow": {
+        "label": "Extract control flow, call graphs and diagram visualizations from code",
+        "groups": [r"\b(code|kod\w*|python\w*|funkcj\w*|source\w*|ast)\b",
+                   r"\b(flow\w*|flowchart\w*|diagram\w*|przeplyw\w*|mermaid)",
+                   r"\b(extract\w*|gener\w*|visualiz\w*|render\w*|tworz\w*|wydob\w*|wizualiz\w*|analiz\w*)"],
+        "inputs": ["source-code"], "outputs": ["flowchart", "call-graph"],
+    },
+    "pipeline-analysis": {
+        "label": "Analyze, compose and validate processing pipelines and toolchains",
+        "groups": [r"\b(pipeline\w*|potok\w*|toolchain\w*|lancuch\w*|przeplyw\w*)",
+                   r"\b(analy\w*|compos\w*|validat\w*|orchestrat\w*|analiz\w*|kompozyc\w*|walid\w*|orkiestr\w*)"],
+        "inputs": ["pipeline-manifest", "source-code"], "outputs": ["pipeline-topology", "stage-graph"],
+    },
+    "semantic-retrieval": {
+        "label": "Lexical and semantic retrieval of projects, code and declarations",
+        "groups": [r"\b(search\w*|retriev\w*|find\w*|szuk\w*|znajdz\w*|wyszuk\w*)",
+                   r"\b(project\w*|projekt\w*|code\w*|kod\w*|flot\w*|fleet|repositor\w*|repozytor\w*|intenc\w*|intent\w*)",
+                   r"\b(lexical\w*|semantic\w*|semantycz\w*|leksykal\w*|exact\w*|fts\w*|indeks\w*|index\w*)"],
+        "inputs": ["query", "codebase"], "outputs": ["citations", "evidence"],
     },
     "intent-contracts": {
         "label": "Declare and validate code intent contracts",

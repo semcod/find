@@ -81,3 +81,26 @@ def search_intents(db_path, text, mode='auto'):
                                 'Reflex events are advisory and do not affect ranking.']}
     finally:
         db.close()
+
+
+def format_toon(result: dict) -> str:
+    """Format intent result into Token-Oriented Object Notation (TOON) for LLMs."""
+    results = result.get("results", [])
+    status = result.get("status", "unknown")
+    lines = [f"# toon: subactor.search/intent-result/v1 | status: {status} | count: {len(results)}"]
+    if result.get("dsl"):
+        lines.append(f"Q: {result['dsl']}")
+    lines.append(f"R[{len(results)}]:")
+    for hit in results:
+        m = hit.get("match", {})
+        ev = m.get("evidence", {})
+        caps = ",".join(m.get("capabilities", [])) or "-"
+        lines.append(f"  - P: {hit.get('project', '')}")
+        lines.append(f"    C: {caps}")
+        if m.get("domain"):
+            lines.append(f"    O: {m['domain']}")
+        desc = m.get("description", "").replace("\n", " ").strip()
+        lines.append(f"    D: {desc}")
+        lines.append(f"    E: {ev.get('path', '')}#L{ev.get('line_start', 1)} | sha256:{ev.get('sha256', '')[:16]}...")
+    return "\n".join(lines)
+

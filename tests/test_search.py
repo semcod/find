@@ -539,6 +539,51 @@ class SearchTests(unittest.TestCase):
         res3 = ask(self.db, "Jak uruchomić alpha/widget?")
         self.assertEqual(res3["status"], "ok")
 
+    def test_search_toon_serialization_and_interfaces(self):
+        from io import StringIO
+        from contextlib import redirect_stdout
+        from subactor_search.__main__ import main, make_server
+        from subactor_search.mcp_server import handle_message
+        from subactor_search.search import format_toon
+
+        res = ask(self.db, "project:alpha/widget text:render_markdown")
+        toon = format_toon(res)
+        self.assertTrue(toon.startswith("# toon: subactor.search/answer/v1"))
+        self.assertIn("status: ok", toon)
+        self.assertIn("E[", toon)
+        self.assertIn("P: alpha/widget", toon)
+
+        # CLI ask --toon
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(["--db", str(self.db), "ask", "project:alpha/widget text:render_markdown", "--toon"]), 0)
+        self.assertIn("# toon: subactor.search/answer/v1", output.getvalue())
+
+        # HTTP format=toon
+        server = make_server(self.db, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/search?q=project:alpha/widget&format=toon"
+            with urllib.request.urlopen(url) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn("text/plain", response.headers.get("Content-Type"))
+                body = response.read().decode("utf-8")
+                self.assertIn("# toon: subactor.search/answer/v1", body)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        # MCP search_projects format="toon"
+        mcp_res = handle_message({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "search_projects", "arguments": {"query": "project:alpha/widget", "format": "toon"}}
+        }, self.db)
+        self.assertIn("# toon: subactor.search/answer/v1", mcp_res["result"]["content"][0]["text"])
+        self.assertEqual(mcp_res["result"]["structuredContent"]["status"], "ok")
+
 
 if __name__ == "__main__":
     unittest.main()
+

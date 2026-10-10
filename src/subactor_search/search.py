@@ -219,3 +219,26 @@ def status(db_path):
                 "last_scan_root": scan["root"] if scan else None, "coverage": coverage}
     finally:
         db.close()
+
+
+def format_toon(result: dict) -> str:
+    """Format ask result into Token-Oriented Object Notation (TOON) for LLMs."""
+    evidence = result.get("evidence", [])
+    status = result.get("status", "unknown")
+    lines = [f"# toon: subactor.search/answer/v1 | status: {status} | count: {len(evidence)}"]
+    if result.get("dsl"):
+        lines.append(f"Q: {result['dsl']}")
+    lines.append(f"E[{len(evidence)}]:")
+    for ev in evidence:
+        lines.append(f"  - P: {ev.get('project', '')}")
+        lines.append(f"    F: {ev.get('path', '')}#L{ev.get('line_start', 1)}-L{ev.get('line_end', 1)}")
+        sha = ev.get('file_sha256', '')
+        if sha:
+            lines.append(f"    H: {sha[:16]}...")
+        excerpt = ev.get("excerpt", "").strip().replace("\n", " ")
+        if len(excerpt) > 120:
+            excerpt = excerpt[:117] + "..."
+        if excerpt:
+            lines.append(f"    X: {excerpt}")
+    return "\n".join(lines)
+
