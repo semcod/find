@@ -272,3 +272,13 @@ class IntentTests(unittest.TestCase):
         mcp = response['result']['structuredContent']
         self.assertEqual(cli['results'], http['results'])
         self.assertEqual(cli['results'], mcp['results'])
+
+    def test_acquire_intents_with_snapshot_and_fallback(self):
+        from types import SimpleNamespace
+        from subactor_search.intent_index import acquire_intents
+        snap = SimpleNamespace(head='1234567890abcdef1234567890abcdef12345678', errors=[])
+        res = acquire_intents(('any-owner/opaque-name', self.repo), snapshot=snap)
+        self.assertEqual(res['head'], '1234567890abcdef1234567890abcdef12345678')
+        snap_err = SimpleNamespace(head=None, errors=['untracked_walk_incomplete'])
+        res_err = acquire_intents(('any-owner/opaque-name', self.repo), snapshot=snap_err)
+        self.assertIn('head', res_err)
