@@ -10,7 +10,8 @@ from .intent_query import VERSION as VOCAB_VERSION
 from .intent_sources import declared_sources
 from .storage import connect
 
-SOURCES = ('dsl-manifest.json', 'README.md', 'readme.md', 'pyproject.toml',
+SOURCES = ('dsl-manifest.json', 'README.md', 'readme.md', 'SUMD.md', 'sumd.md',
+           'docs/SUMD.md', 'docs/sumd.md', 'pyproject.toml',
            'package.json', 'project_schema.json', 'schema.json', 'intract-scan.json',
            'intract-report.json', 'reflex.analysis.json', 'reflex-report.json',
            'docs/usermanual.yaml', 'usermanual.yaml', '.governance/manifest.json')

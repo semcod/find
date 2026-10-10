@@ -136,6 +136,29 @@ def adapt(doc):
             if item:
                 records.append(item)
         return records[:24], quality, gaps
+    if basename.lower() == "sumd.md":
+        domain_match = re.search(r"^\s*[-*]?\s*\**domain\**\s*:\s*`?([^\n`]+)`?", body, flags=re.M | re.I)
+        domain = domain_match.group(1).strip() if domain_match else ""
+        index = document_lines(doc)
+        intro = "\n".join(index.text[index.line_starts[i]:index.line_ends[i]]
+                          for i in range(min(120, len(index.line_ends))))
+        intro = re.sub(r"```.*?```|~~~.*?~~~", "", intro, flags=re.S)
+        for paragraph in re.split(r"\n\s*\n", intro):
+            prose = paragraph.strip()
+            if not prose or prose.startswith(("#", "|", "!", "<", "[", "-", "*", ">")):
+                continue
+            item = projected_description(doc, prose, "sumd.declaration", domain=domain, priority=3)
+            if item:
+                records.append(item)
+        intent_match = re.search(r"^##\s+Intent\s*\n+([^#\n][^\n]+)", body, flags=re.M)
+        if intent_match:
+            intent_prose = intent_match.group(1).strip()
+            if intent_prose:
+                item = projected_description(doc, intent_prose, "sumd.declaration",
+                                             selector="/intent", domain=domain, priority=4, allow_unmapped=True)
+                if item and not any(r.get("description") == item["description"] for r in records):
+                    records.append(item)
+        return records[:24], quality, gaps
     if path.endswith((".yaml", ".yml")) or basename in ("usermanual.yaml", "usermanual.json"):
         data = None
         try:

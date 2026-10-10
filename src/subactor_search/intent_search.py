@@ -40,6 +40,9 @@ def search_intents(db_path, text, mode='auto'):
             params = [query.project, query.org + '/*']
         if terms:
             sql += ' AND intent_lexical_match(c.body)=1'
+        if query.domain:
+            sql += " AND json_extract(c.body, '$.domain') GLOB ?"
+            params.append(query.domain)
         for field, value in [('inputs', query.input), ('outputs', query.output), ('effects', query.effect)]:
             if value:
                 # I/O types projected from the vocabulary stay explicitly marked as inferred.
@@ -68,7 +71,7 @@ def search_intents(db_path, text, mode='auto'):
                 break
         return {'schema': 'subactor.search/intent-result/v1', 'status': 'ok' if results else 'no_evidence',
                 'retrieval': {'basis': ('capability_and_lexical_tokens' if query.capabilities else 'lexical_tokens')
-                              if terms else 'capability_conjunction',
+                              if terms else ('capability_conjunction' if query.capabilities else 'domain_filter'),
                               'terms': list(terms), 'semantic_equivalence_verified': False},
                 'dsl': query.dsl(), 'uri': query.uri(), 'query': query.to_dict(), 'results': results,
                 'elapsed_ms': round((time.perf_counter() - start) * 1000, 3),

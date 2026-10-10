@@ -282,3 +282,42 @@ class IntentTests(unittest.TestCase):
         snap_err = SimpleNamespace(head=None, errors=['untracked_walk_incomplete'])
         res_err = acquire_intents(('any-owner/opaque-name', self.repo), snapshot=snap_err)
         self.assertIn('head', res_err)
+
+    def test_domain_filtering_dsl_and_uri(self):
+        query = compile_intent('capability:nl-to-dsl domain:nlp*')
+        self.assertEqual(query.domain, 'nlp*')
+        self.assertEqual(compile_intent(query.dsl()).domain, 'nlp*')
+        self.assertEqual(compile_intent(query.uri()).domain, 'nlp*')
+
+        # Matches exact domain and glob
+        self.assertEqual(len(search_intents(self.db, 'capability:nl-to-dsl domain:nlp-to-dsl')['results']), 1)
+        self.assertEqual(len(search_intents(self.db, 'capability:nl-to-dsl domain:nlp*')['results']), 1)
+        self.assertEqual(len(search_intents(self.db, 'domain:nlp*')['results']), 1)
+
+        # Mismatched domain returns no results
+        self.assertEqual(search_intents(self.db, 'capability:nl-to-dsl domain:other-domain')['results'], [])
+        self.assertEqual(search_intents(self.db, 'domain:nonexistent*')['results'], [])
+
+    def test_sumd_descriptor_indexing_and_evidence(self):
+        sumd_content = """# Demo Library
+- **domain**: nlp-tools
+- **name**: demo-lib
+
+Convert natural language into executable processes.
+
+## Intent
+
+Compile natural language to DSL workflows.
+"""
+        sumd_repo = self.root / 'any-owner' / 'sumd-project'
+        sumd_repo.mkdir(parents=True, exist_ok=True)
+        (sumd_repo / 'SUMD.md').write_text(sumd_content, encoding='utf-8')
+        index_intents(self.db, self.root)
+
+        res = search_intents(self.db, 'domain:nlp-tools')
+        self.assertGreaterEqual(len(res['results']), 1)
+        match = res['results'][0]['match']
+        self.assertEqual(match['domain'], 'nlp-tools')
+        self.assertEqual(match['source_schema'], 'sumd.declaration')
+        self.assertEqual(match['evidence']['path'], 'SUMD.md')
+        self.assertIn('natural language', match['evidence']['excerpt'].lower())
