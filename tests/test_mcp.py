@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from subactor_search.indexer import index_fleet
+from subactor_search.intent_index import index_intents
 from subactor_search.mcp_server import MAX_MESSAGE_BYTES, run_stdio
 
 
@@ -18,8 +19,19 @@ class McpServerTests(unittest.TestCase):
         (repo / "README.md").write_text(
             "# Widget\n\nA project for MCP search.\n", encoding="utf-8"
         )
+        (repo / "dsl-manifest.json").write_text(
+            json.dumps({
+                "schema": "wellmanifest.dsl/manifest/v1",
+                "id": "widget",
+                "purpose": "A project for MCP search",
+                "domain": "widget-tools",
+                "semantics": {"effectModel": "pure"},
+            }),
+            encoding="utf-8",
+        )
         self.db = Path(self.temp.name) / "private" / "index.sqlite"
         index_fleet(self.db, root)
+        index_intents(self.db, root)
 
     def call(self, *messages):
         incoming = b"".join(
@@ -53,7 +65,7 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(responses[0]["result"]["protocolVersion"], "2024-11-05")
         self.assertEqual(
             {tool["name"] for tool in responses[1]["result"]["tools"]},
-            {"search_projects", "list_projects", "index_status", "search_intents", "intent_schema", "find_toolchain", "validate_pipeline_plan", "simulate_pipeline_execution"},
+            {"search_projects", "list_projects", "index_status", "search_intents", "intent_schema", "find_toolchain", "validate_pipeline_plan", "simulate_pipeline_execution", "diagnose_pipeline_gap"},
         )
         result = responses[2]["result"]
         self.assertFalse(result.get("isError", False))
@@ -110,6 +122,34 @@ class McpServerTests(unittest.TestCase):
         responses = [json.loads(line) for line in output.getvalue().splitlines()]
         self.assertEqual(responses[0]["error"]["code"], -32700)
         self.assertEqual(responses[1]["error"]["message"], "message_too_large")
+
+    def test_diagnose_pipeline_gap_tool(self):
+        responses = self.call(
+            {
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "diagnose_pipeline_gap",
+                    "arguments": {"input": "source-code", "output": "nonexistent-target"},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {
+                    "name": "diagnose_pipeline_gap",
+                    "arguments": {"input": "source-code", "output": "nonexistent-target", "format": "toon"},
+                },
+            },
+        )
+        res_json = responses[0]["result"]["structuredContent"]
+        self.assertEqual(res_json["schema"], "subactor.pipeline/gap-diagnosis/v1")
+        self.assertEqual(res_json["status"], "gap_detected")
+
+        res_toon = responses[1]["result"]["content"][0]["text"]
+        self.assertIn("GAP_DIAGNOSIS:", res_toon)
 
 
 if __name__ == "__main__":

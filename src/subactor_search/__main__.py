@@ -12,7 +12,9 @@ from urllib.parse import parse_qs, urlsplit
 from .intent_index import index_intents
 from .intent_query import intent_schema
 from .intent_search import (
+    diagnose_pipeline_gap,
     find_toolchains,
+    format_gap_toon,
     format_pipeline_plan,
     format_toolchain_mermaid,
     format_toolchain_toon,
@@ -105,6 +107,19 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                     tc_res = find_toolchains(db_path, inp, out, max_depth, limit=1, via=via, stage=stage, max_effect=max_effect)
                     plan = format_pipeline_plan(tc_res)
                     result = simulate_pipeline_execution(plan)
+                elif url.path == "/pipeline/diagnose":
+                    inp = get("input") or get("in")
+                    out = get("output") or get("out")
+                    if not inp or not out:
+                        raise ValueError("Wymagane parametry: input i output")
+                    max_depth = int(get("max_depth", "2"))
+                    via = get("via") or None
+                    stage = get("stage") or None
+                    max_effect = get("max_effect") or None
+                    result = diagnose_pipeline_gap(db_path, inp, out, max_depth, via=via, stage=stage, max_effect=max_effect)
+                    if fmt == "toon":
+                        self.reply(200, format_gap_toon(result), content_type="text/plain; charset=utf-8")
+                        return
                 elif url.path == "/projects":
                     result = projects(db_path, get("pattern", "*"), int(get("limit", "100")))
                 else:
@@ -235,6 +250,16 @@ def main(argv=None):
     tc_cmd.add_argument("--plan", action="store_true", help="Export as structured pipeline execution plan JSON")
     tc_cmd.add_argument("--validate", action="store_true", help="Validate the exported execution plan")
     tc_cmd.add_argument("--simulate", action="store_true", help="Simulate pipeline DAG execution and parallel batches")
+    tc_cmd.add_argument("--diagnose", action="store_true", help="Diagnose pipeline capability and type gaps")
+    diag_cmd = commands.add_parser("diagnose-gap", help="Diagnose capability and type gaps between input and output")
+    diag_cmd.add_argument("--input", "-i", required=True, help="Starting input type")
+    diag_cmd.add_argument("--output", "-o", required=True, help="Target output type")
+    diag_cmd.add_argument("--max-depth", type=int, default=2, choices=[1, 2, 3], help="Max search depth (default: 2)")
+    diag_cmd.add_argument("--via", help="Filter by capability, project, or domain glob")
+    diag_cmd.add_argument("--stage", choices=["extract", "validate", "generate", "execute"], help="Require stage in pipeline")
+    diag_cmd.add_argument("--max-effect", choices=["pure", "read", "write", "controlled-effects", "system-effects"], help="Maximum allowed effect level")
+    diag_cmd.add_argument("--json", action="store_true")
+    diag_cmd.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
     val_plan = commands.add_parser("validate-plan", help="Validate a pipeline plan JSON for cycle freedom, type continuity and effects")
     val_plan.add_argument("file", nargs="?", default="-", help="Path to plan JSON file or - for stdin (default: -)")
     sim_plan = commands.add_parser("simulate-plan", help="Simulate pipeline DAG execution order, concurrency batches and dataflow")
@@ -297,6 +322,16 @@ def main(argv=None):
                 sim_res = simulate_pipeline_execution(plan)
                 print(json.dumps(sim_res, ensure_ascii=False, indent=2))
                 return 0 if sim_res["success"] else 1
+            if args.diagnose:
+                diag_res = diagnose_pipeline_gap(
+                    args.db, args.input, args.output, args.max_depth,
+                    via=args.via, stage=args.stage, max_effect=args.max_effect,
+                )
+                if args.toon:
+                    print(format_gap_toon(diag_res))
+                    return 0
+                print(json.dumps(diag_res, ensure_ascii=False, indent=2))
+                return 0
             if args.mermaid:
                 print(format_toolchain_mermaid(result))
                 return 0
@@ -319,6 +354,26 @@ def main(argv=None):
                         if step.get("evidence"):
                             ev = step["evidence"]
                             print(f"       Dowód: {ev.get('uri', ev.get('path', ''))}")
+                return 0
+        elif args.command == "diagnose-gap":
+            result = diagnose_pipeline_gap(
+                args.db, args.input, args.output, args.max_depth,
+                via=args.via, stage=args.stage, max_effect=args.max_effect,
+            )
+            if args.toon:
+                print(format_gap_toon(result))
+                return 0
+            if not args.json:
+                print(f"Diagnostyka luki: {result['input']} -/-> {result['output']} ({result['status']})")
+                print(f"Podsumowanie: {result['summary']}")
+                if result['source_produced_types']:
+                    print(f"Osiągalne wyjścia ze źródła: {', '.join(result['source_produced_types'])}")
+                if result['sink_required_types']:
+                    print(f"Wymagane wejścia dla celu: {', '.join(result['sink_required_types'])}")
+                if result['suggested_adaptations']:
+                    print("Sugerowane adaptacje we flocie:")
+                    for a in result['suggested_adaptations']:
+                        print(f"  - {a['project']}: {a['description']}")
                 return 0
         elif args.command == "validate-plan":
             if args.file == "-":
