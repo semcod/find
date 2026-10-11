@@ -172,6 +172,21 @@ TOOLS += (
             "additionalProperties": False,
         },
     },
+    {
+        "name": "check_outdated_dependencies",
+        "description": "Find outdated dependencies across projects in the local fleet (Python, Node.js, Rust).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "description": "Glob pattern for project (e.g. semcod/*)", "maxLength": 200},
+                "ecosystem": {"type": "string", "enum": ["all", "pypi", "npm", "cargo"]},
+                "type": {"type": "string", "enum": ["all", "major", "minor", "patch"]},
+                "offline": {"type": "boolean", "description": "Use local cache only."},
+                "format": {"type": "string", "enum": ["json", "toon"]},
+            },
+            "additionalProperties": False,
+        },
+    },
 )
 TOOL_NAMES = frozenset(tool["name"] for tool in TOOLS)
 
@@ -314,6 +329,20 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             raise ValueError("format_must_be_json_or_toon")
         return diagnose_pipeline_gap(db_path, inp, out, max_depth, via=via, stage=stage, max_effect=max_effect)
 
+    if name == "check_outdated_dependencies":
+        from .outdated import scan_outdated_dependencies
+        args = _arguments(arguments, frozenset({"project", "ecosystem", "type", "offline", "format"}))
+        root = Path.home() / "github"
+        if not root.is_dir():
+            root = db_path.parent
+        return scan_outdated_dependencies(
+            root=root,
+            project_pattern=args.get("project", "*"),
+            ecosystem=args.get("ecosystem", "all"),
+            bump_type_filter=args.get("type", "all"),
+            offline=args.get("offline", True),
+        )
+
     _arguments(arguments, frozenset())
     return intent_schema() if name == "intent_schema" else status(db_path)
 
@@ -338,13 +367,16 @@ def _tool_response(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             "isError": True,
         }
     fmt = arguments.get("format", "json") if isinstance(arguments, dict) else "json"
-    if fmt == "toon" and name in {"search_projects", "search_intents", "find_toolchain", "diagnose_pipeline_gap"}:
+    if fmt == "toon" and name in {"search_projects", "search_intents", "find_toolchain", "diagnose_pipeline_gap", "check_outdated_dependencies"}:
         if name == "find_toolchain":
             text_content = format_toolchain_toon(payload)
         elif name == "diagnose_pipeline_gap":
             text_content = format_gap_toon(payload)
         elif name == "search_intents":
             text_content = format_intent_toon(payload)
+        elif name == "check_outdated_dependencies":
+            from .outdated import format_outdated_toon
+            text_content = format_outdated_toon(payload)
         else:
             text_content = format_ask_toon(payload)
     elif fmt == "mermaid" and name == "find_toolchain":
