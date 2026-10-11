@@ -213,6 +213,16 @@ TOOLS += (
                     "minLength": 1,
                     "maxLength": 1000,
                 },
+                "role": {
+                    "type": "string",
+                    "enum": ["command", "query", "orchestrator"],
+                    "description": "Filter extracted functions by CQRS role.",
+                },
+                "stage": {
+                    "type": "string",
+                    "enum": ["extract", "validate", "generate", "execute"],
+                    "description": "Filter extracted functions by pipeline stage.",
+                },
                 "format": {"type": "string", "enum": ["json", "toon"]},
             },
             "required": ["path"],
@@ -380,13 +390,19 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
         )
 
     if name == "extract_code_intents":
-        args = _arguments(arguments, frozenset({"path", "format"}))
+        args = _arguments(arguments, frozenset({"path", "format", "role", "stage"}))
         p_str = args.get("path")
         if not isinstance(p_str, str) or not p_str.strip() or len(p_str) > 1000:
             raise ValueError("path_must_be_1_to_1000_characters")
         fmt = args.get("format", "json")
         if fmt not in {"json", "toon"}:
             raise ValueError("format_must_be_json_or_toon")
+        role = args.get("role")
+        if role is not None and role not in {"command", "query", "orchestrator"}:
+            raise ValueError("role_must_be_command_query_or_orchestrator")
+        stage = args.get("stage")
+        if stage is not None and stage not in {"extract", "validate", "generate", "execute"}:
+            raise ValueError("stage_must_be_extract_validate_generate_or_execute")
         target_path = Path(p_str.strip())
         if not target_path.exists():
             raise ValueError("path_does_not_exist")
@@ -395,9 +411,14 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             raise ValueError("no_python_modules_found")
         doc = {"path": "code2schema.json", "body": json.dumps(schema), "digest": "live"}
         records, _, _ = adapt(doc)
+        if role or stage:
+            from .intent_code import filter_code_intents
+            records = filter_code_intents(records, role=role, stage=stage)
         return {
             "schema": "subactor.search/code-intents/v1",
             "path": str(target_path),
+            "role_filter": role,
+            "stage_filter": stage,
             "modules_count": len(schema.get("modules", [])),
             "records_count": len(records),
             "records": records,
