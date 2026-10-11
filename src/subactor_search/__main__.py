@@ -25,6 +25,11 @@ from .intent_search import (
 )
 from .indexer import index_fleet
 from .mcp_server import run_stdio
+from .outdated import (
+    format_outdated_console,
+    format_outdated_toon,
+    scan_outdated_dependencies,
+)
 from .search import ask, format_toon as format_ask_toon, projects, status
 from .storage import default_db
 
@@ -127,6 +132,17 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                         return
                 elif url.path == "/projects":
                     result = projects(db_path, get("pattern", "*"), int(get("limit", "100")))
+                elif url.path == "/outdated":
+                    result = scan_outdated_dependencies(
+                        root=Path(get("root", str(Path.home() / "github"))),
+                        project_pattern=get("project", "*"),
+                        ecosystem=get("ecosystem", "all"),
+                        bump_type_filter=get("type", "all"),
+                        offline=get("offline", "false").lower() in ("true", "1", "yes"),
+                    )
+                    if fmt == "toon":
+                        self.reply(200, format_outdated_toon(result), content_type="text/plain; charset=utf-8")
+                        return
                 else:
                     self.reply(404, {"error": "not_found"})
                     return
@@ -277,6 +293,17 @@ def main(argv=None):
     commands.add_parser("status")
     bench = commands.add_parser("benchmark")
     bench.add_argument("--rounds", type=int, default=5)
+    outdated_cmd = commands.add_parser("outdated", help="Find outdated dependencies across projects in fleet")
+    outdated_cmd.add_argument("--root", type=Path, default=Path.home() / "github")
+    outdated_cmd.add_argument("--project", default="*")
+    outdated_cmd.add_argument("--org", action="append", default=[])
+    outdated_cmd.add_argument("--ecosystem", choices=["all", "pypi", "npm", "cargo"], default="all")
+    outdated_cmd.add_argument("--type", choices=["all", "major", "minor", "patch"], default="all")
+    outdated_cmd.add_argument("--workers", type=int, default=8)
+    outdated_cmd.add_argument("--offline", action="store_true", help="Use local cache only without network requests")
+    outdated_cmd.add_argument("--summary", action="store_true", help="Show summary statistics only")
+    outdated_cmd.add_argument("--json", action="store_true")
+    outdated_cmd.add_argument("--toon", action="store_true")
     serve = commands.add_parser("serve")
     serve.add_argument("--port", type=int, default=8766)
     commands.add_parser("mcp", help="Run the read-only MCP stdio server")
@@ -419,6 +446,22 @@ def main(argv=None):
             return 0 if result["success"] else 1
         elif args.command == "projects":
             result = projects(args.db, args.pattern, args.limit)
+        elif args.command == "outdated":
+            result = scan_outdated_dependencies(
+                root=args.root,
+                project_pattern=args.project,
+                organizations=tuple(args.org),
+                ecosystem=args.ecosystem,
+                bump_type_filter=args.type,
+                workers=args.workers,
+                offline=args.offline,
+            )
+            if args.toon:
+                print(format_outdated_toon(result))
+                return 0
+            if not args.json:
+                print(format_outdated_console(result, summary_only=args.summary))
+                return 0
         elif args.command == "status":
             result = status(args.db)
         elif args.command == "mcp":
