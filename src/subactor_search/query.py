@@ -20,7 +20,7 @@ TOPICS = {
 TOPIC_WORDS = {
     "tasks": ("zadan", "zadani", "ticket", "task"),
     "overview": ("czym", "sluzy", "robi", "purpose", "about"),
-    "stack": ("technolog", "jezyk", "stack", "framework", "napisan"),
+    "stack": ("technolog", "jezyk", "stack", "framework", "napisany", "napisana", "napisane", "napisano"),
     "install": ("uruchom", "instal", "start", "run"),
     "tests": ("test", "testow", "sprawdzic", "coverage"),
     "dependencies": ("zalezn", "dependenc", "wymaga"),
@@ -33,7 +33,18 @@ STOP = set("a an the and or of for to in is are do does how what which where "
            "projekt projekty projektu projektow ma maja jest sa sie tego tym "
            "pokaz znajdz powiedz prosze uzywa uzywaja using uses use project projects "
            "jakiej jakich jakiego czym sluzy opis opisz napisany napisano ten ta to gdzie "
-           "aktualne aktualnych biezace biezacych obecne current active teraz".split())
+           "aktualne aktualnych biezace biezacych obecne current active teraz "
+           "ktorych ktorym ktorego ktorej ktorymi "
+           "wszystkie wszystkich wszystko wszystkim caly cala cale "
+           "umieja potrafia umie potrafi mozna moga moze "
+           "znalezienia szukania znalezc szukaj szukanie "
+           "wykonania zrobienia zrobic zrob zadania celu aby zeby by "
+           "systemie systemu system "
+           "itd itp np "
+           "pod przez we przy dla nad "
+           "albo lub ani "
+           "kazdy kazda kazde kazdego kazdej "
+           "all find look looking can able could would should".split())
 
 
 # Ordinary query vocabulary must not turn into an implicit repository scope.
@@ -42,6 +53,8 @@ GENERIC_ALIASES = STOP | set(TOPICS) | {
     "dsl", "nl", "nlp", "llm", "api", "cli", "mcp", "http", "json", "yaml",
     "python", "javascript", "typescript", "rust", "sql", "sqlite", "code",
     "docs", "documentation", "search", "test", "tests", "data", "schema",
+    "shell", "terminal", "agent", "agents", "session", "sessions", "pc",
+    "desktop", "bot", "drive", "driver", "tools", "tool", "client", "clients",
 }
 
 
@@ -113,9 +126,11 @@ def parse_nl(text, project_ids):
         if matches:
             query.project = matches[0]
             normalized = normalized.replace(fold(matches[0].split("/", 1)[1]), " ")
+    topic_normalized = re.sub(r"\b(wykonan\w*|cel\w*|tak\w*|dan\w*|zrobion\w*)\s+zadan\w*\b", " ", normalized)
     words = re.findall(r"[\w+#.-]+", normalized)
+    topic_words = re.findall(r"[\w+#.-]+", topic_normalized)
     for topic, prefixes in TOPIC_WORDS.items():
-        if any(word.startswith(prefixes) for word in words):
+        if any(word.startswith(prefixes) for word in topic_words):
             query.topic = topic
             break
     # A topic is a convenience filter; meaningful terms beyond its trigger are retained.
@@ -145,17 +160,103 @@ SYNONYMS = {
     "generowanie": ["generation", "generator"], "generuje": ["generate", "generator"],
     "wyszukiwanie": ["search"], "uwierzytelnianie": ["authentication", "auth"],
     "logowanie": ["login", "authentication"], "baza": ["database"], "bazy": ["database"],
+    # Desktop / Window / GUI
+    "pulpit": ["desktop", "gui", "display"], "pulpitu": ["desktop", "gui", "display"],
+    "okno": ["window", "gui"], "okna": ["window", "windows", "gui"], "okien": ["window", "windows"],
+    "ekran": ["screen", "display"], "ekranu": ["screen", "display"],
+    "desktop": ["desktop", "gui", "window", "pulpit"],
+    # Control / Automation / Driver
+    "kontrolowac": ["control", "driver", "manage", "inject", "controller"],
+    "kontrola": ["control", "controller", "management"],
+    "kontrolowanie": ["control", "controlling", "automation"],
+    "sterowanie": ["control", "driver", "drive", "inject"],
+    "sterowac": ["control", "driver", "drive"],
+    "zarzadzanie": ["manage", "management", "orchestration"],
+    "automatyzacja": ["automation", "automate", "autonomous"],
+    "automatyzowac": ["automate", "automation", "autonomous"],
+    "cykliczny": ["cyclic", "periodic", "cron", "interval", "loop"],
+    "cyklicznie": ["periodic", "interval", "loop", "cron"],
+    "control": ["control", "driver", "manage", "inject", "kontrola"],
+    # Terminal / Shell / Session / Tabs
+    "terminal": ["terminal", "console", "pty", "tty", "shell"],
+    "terminala": ["terminal", "console", "pty", "tty", "shell"],
+    "terminale": ["terminal", "console", "pty", "tty", "shell"],
+    "terminali": ["terminal", "console", "pty", "tty", "shell"],
+    "konsola": ["console", "terminal", "cli"],
+    "konsole": ["console", "terminal", "cli"],
+    "sesja": ["session", "repl"], "sesje": ["session", "sessions", "repl"],
+    "sesji": ["session", "sessions", "repl"],
+    "karta": ["tab"], "karty": ["tabs"], "kart": ["tabs"],
+    "taby": ["tab", "tabs"], "tabow": ["tab", "tabs"],
+    # Response / Reply / Waiting
+    "odpowiedz": ["reply", "response", "answer"], "odpowiedzi": ["reply", "response", "answer"],
+    "odpowiadac": ["reply", "respond"], "odpowiadanie": ["reply", "respond", "responding"],
+    "czekanie": ["wait", "waiting"], "oczekujace": ["waiting", "pending", "idle"],
+    "oczekujacych": ["waiting", "pending", "idle"], "oczekuje": ["waiting", "pending", "wait"],
+    "oczekuja": ["waiting", "pending", "wait"],
+    "reply": ["reply", "response", "answer"], "response": ["response", "reply", "answer"],
+    # Keyboard / Input / Mouse
+    "klawiatura": ["keyboard", "keys", "input"], "klawiatury": ["keyboard", "keys", "input"],
+    "pisanie": ["type", "typing", "inject", "input"], "wpisywanie": ["type", "typing", "inject", "input"],
+    "wpisac": ["type", "inject", "write"], "napisac": ["type", "inject", "write"],
+    "napisanie": ["type", "inject", "write"], "mysz": ["mouse", "cursor", "click"],
+    # Process / Monitor / Inspect / Scanner
+    "proces": ["process", "pid"], "procesy": ["process", "processes", "pid"],
+    "procesow": ["processes", "pid"],
+    "sprawdzanie": ["check", "monitor", "watch", "inspect", "scan"],
+    "sprawdzic": ["check", "inspect", "scan"],
+    "monitorowanie": ["monitor", "watch", "observe", "scan"],
+    "sledzenie": ["track", "watch", "monitor"],
+    "wyszukiwarka": ["search", "finder", "query"], "wyszukiwarke": ["search", "finder"],
+    # Package / Tool
+    "paczka": ["package", "module", "library"], "paczki": ["package", "packages", "module"],
+    "paczke": ["package", "module"], "narzedzie": ["tool", "utility"],
+    "narzedzia": ["tool", "tools", "utilities"],
+    # Ecosystem drivers & clients
+    "tillm": ["tillm", "shell", "terminal", "client", "agent", "driver"],
+    "gillm": ["gillm", "gui", "desktop", "window", "automation"],
+    "hillm": ["hillm", "hardware", "device", "input", "mouse", "keyboard"],
+    "shell": ["shell", "terminal", "console", "pty", "tty", "bash"],
+    "klient": ["client", "agent", "session", "llm"],
+    "klienta": ["client", "agent", "session"],
+    "klientow": ["clients", "agents", "sessions"],
+    "klienty": ["clients", "agents", "sessions"],
+    "sterownik": ["driver", "controller", "control"],
+    "sterowniki": ["drivers", "controllers", "control"],
+    "driver": ["driver", "controller", "control", "drive"],
+    "drives": ["driver", "drive", "control"],
 }
 
 
-def match_expression(query):
+def match_expression(query, relaxed=False):
+    if not query.text and query.topic:
+        return " OR ".join('"' + word + '"' for word in TOPICS[query.topic].split())
+    if not query.text:
+        return ""
+
+    if " OR " in query.text:
+        or_parts = [p.strip() for p in query.text.split(" OR ") if p.strip()]
+        clause_terms = []
+        for part in or_parts:
+            sub_words = re.findall(r"\w+", part, re.UNICODE)[:12]
+            sub_terms = []
+            for word in sub_words:
+                choices = [word] + SYNONYMS.get(fold(word), [])
+                sub_terms.append("(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in choices) + ")")
+            if sub_terms:
+                clause_terms.append("(" + " AND ".join(sub_terms) + ")")
+        if clause_terms:
+            return " OR ".join(clause_terms)
+
     words = re.findall(r"\w+", query.text, re.UNICODE)[:24]
     terms = []
     for word in words:
         choices = [word] + SYNONYMS.get(fold(word), [])
         terms.append("(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in choices) + ")")
-    if terms:
-        return " AND ".join(terms)
-    if query.topic:
-        return " OR ".join('"' + word + '"' for word in TOPICS[query.topic].split())
-    return ""
+    if not terms:
+        if query.topic:
+            return " OR ".join('"' + word + '"' for word in TOPICS[query.topic].split())
+        return ""
+    if relaxed:
+        return " OR ".join(terms)
+    return " AND ".join(terms)

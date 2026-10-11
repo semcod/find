@@ -1,0 +1,32 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-044",
+  "summary": "improve search retrieval with synonym expansion relaxed matching and cli limit",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-044/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/__main__.py",
+    "src/subactor_search/query.py",
+    "src/subactor_search/search.py",
+    "src/subactor_search/intent_search.py",
+    "src/subactor_search/intent_query.py",
+    "src/subactor_search/intent_index.py",
+    "src/subactor_search/intent_adapters.py",
+    "src/subactor_search/intent_code.py",
+    "tests/**"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}

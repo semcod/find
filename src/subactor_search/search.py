@@ -1,6 +1,7 @@
 """Bounded retrieval and extractive answers, never an execution authority."""
 
 import json
+import re
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -64,7 +65,7 @@ def _get_project_ids(db, db_path, max_age_seconds: float = 30.0) -> list[str]:
     return ids
 
 
-def ask(db_path, text, mode="auto", timeout=12):
+def ask(db_path, text, mode="auto", timeout=12, limit=None):
     started = time.perf_counter()
     deadline = started + min(12, max(0.01, timeout))
     db = connect(db_path)
@@ -73,6 +74,10 @@ def ask(db_path, text, mode="auto", timeout=12):
         db.execute("BEGIN")  # Ranking, excerpts and metadata share one read snapshot.
         ids = _get_project_ids(db, db_path)
         query = compile_query(text, ids, mode)
+        if limit is not None:
+            if not isinstance(limit, int) or not (1 <= limit <= 50):
+                raise ValueError("limit musi być w zakresie 1..50.")
+            query.limit = limit
         constraints, params = ["p.id GLOB ?", "p.id GLOB ?"], [query.project, query.org + "/*"]
         if query.lang:
             constraints.append("EXISTS(SELECT 1 FROM json_each(p.profile,'$.languages') WHERE lower(value)=lower(?))")
@@ -138,6 +143,35 @@ def ask(db_path, text, mode="auto", timeout=12):
                        " ORDER BY " + authority + "s.score,d.project,d.path,d.start_line LIMIT ?")
                 ranked.extend(db.execute(sql, [expression, candidates] + docs_params +
                                          [query.limit - len(ranked)]).fetchall())
+
+            # Query relaxation fallback: if strict multi-term AND returns no results,
+            # fall back to disjunctive (OR) scoring so partial matches with high BM25 rank.
+            if not ranked and query.text:
+                raw_words = re.findall(r"\w+", query.text, re.UNICODE)
+                if len(raw_words) > 1 and " OR " not in query.text:
+                    relaxed_expr = match_expression(query, relaxed=True)
+                    if relaxed_expr and relaxed_expr != expression:
+                        candidate_relaxed = relaxed_expr
+                        if query.project != "*" or query.org != "*" or query.lang:
+                            if scoped is not None and 0 < len(scoped) <= _FTS_SCOPE_LIMIT:
+                                candidate_relaxed = "(" + relaxed_expr + ") AND project:(" + scope + ")"
+                        for predicate, path_expression, authority in tiers:
+                            if scoped == [] or len(ranked) == query.limit:
+                                break
+                            candidates = candidate_relaxed
+                            if path_expression:
+                                candidates = "(" + candidates + ") AND " + path_expression
+                            sql = ("WITH scores AS MATERIALIZED (SELECT rowid AS id,"
+                                   "bm25(search_fts,1,2,2) AS score FROM search_fts WHERE search_fts MATCH ?) "
+                                   "SELECT d.id,s.score FROM search_fts "
+                                   "JOIN documents d ON d.id=search_fts.rowid "
+                                   "JOIN scores s ON s.id=d.id JOIN projects p ON p.id=d.project "
+                                   "WHERE search_fts MATCH ? AND " + docs_where + " AND " + predicate +
+                                   " ORDER BY " + authority + "s.score,d.project,d.path,d.start_line LIMIT ?")
+                            ranked.extend(db.execute(sql, [relaxed_expr, candidates] + docs_params +
+                                                     [query.limit - len(ranked)]).fetchall())
+                        if ranked:
+                            expression = relaxed_expr
             rows = []
             if ranked:
                 row_ids = [r["id"] for r in ranked]
@@ -148,6 +182,48 @@ def ask(db_path, text, mode="auto", timeout=12):
                        ",".join("?" for _ in row_ids) + ")")
                 by_id = {r["id"]: r for r in db.execute(sql, [expression] + row_ids)}
                 rows = [by_id[i] for i in row_ids]
+
+            # Intent bridging: if query expresses semantic capabilities, supplement rows
+            # with projects providing those capabilities if not already present.
+            if query.text and len(rows) < query.limit:
+                try:
+                    from .intent_query import concepts
+                    detected_caps = concepts(query.text)
+                    if detected_caps:
+                        has_intent_tbl = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='intent_records'").fetchone()
+                        if has_intent_tbl:
+                            existing_projects = {r["project"] for r in rows}
+                            intent_where = where.replace("p.", "ip.")
+                            intent_sql = f"""
+                                SELECT DISTINCT ir.project, ir.body 
+                                FROM intent_records ir
+                                JOIN intent_projects ip ON ip.id = ir.project
+                                WHERE ({intent_where})
+                            """
+                            matching_intent_rows = db.execute(intent_sql, params).fetchall()
+                            for irow in matching_intent_rows:
+                                if len(rows) >= query.limit:
+                                    break
+                                proj_id = irow["project"]
+                                if proj_id in existing_projects:
+                                    continue
+                                try:
+                                    body_data = json.loads(irow["body"])
+                                    r_caps = body_data.get("capabilities", [])
+                                    if any(c in detected_caps for c in r_caps):
+                                        doc_row = db.execute(
+                                            "SELECT d.*, p.path AS project_path, p.head, p.indexed_at, substr(d.body,1,600) AS excerpt "
+                                            "FROM documents d JOIN projects p ON p.id=d.project "
+                                            "WHERE d.project=? ORDER BY CASE WHEN lower(d.path)='readme.md' THEN 0 ELSE 1 END LIMIT 1",
+                                            (proj_id,)
+                                        ).fetchone()
+                                        if doc_row:
+                                            rows.append(doc_row)
+                                            existing_projects.add(proj_id)
+                                except Exception:
+                                    continue
+                except Exception:
+                    pass
 
         else:
             sql = ("SELECT d.*,p.path AS project_path,p.head,p.indexed_at,substr(d.body,1,1200) AS excerpt,"

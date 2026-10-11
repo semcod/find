@@ -18,7 +18,7 @@ from .intent_contracts import project_catalog
 from .indexer import redact
 from .intent_query import VOCABULARY, concepts
 
-VERSION = "intent-adapters/v5"
+VERSION = "intent-adapters/v6"
 MAX_RECORDS = 512
 
 
@@ -298,9 +298,8 @@ def adapt(doc):
                     continue
                 role = function.get("role", "unknown")
                 description = function.get("docstring") or function["name"]
-                if not isinstance(description, str) or role not in {"query", "command", "orchestrator", "unknown"}:
-                    continue
-                keys = concepts(description) + ["cqrs." + role]
+                context = (description + " " + function["name"].replace("_", " ") + " " + str(module.get("path", "")).replace("_", " ").replace("/", " ")).strip()
+                keys = concepts(context) + ["cqrs." + role]
                 fn_stage = "execute" if role == "command" else ("validate" if role == "orchestrator" else "extract")
                 records.append(record(doc, description, source_schema="code2schema.SchemaIR",
                                       selector=f"/modules/{mi}/functions/{fi}", capabilities=keys,

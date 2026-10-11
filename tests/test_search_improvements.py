@@ -1,0 +1,132 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from subactor_search.indexer import index_fleet
+from subactor_search.query import compile_query, match_expression, fold
+from subactor_search.search import ask
+
+
+class SearchImprovementTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "fleet"
+        self.db = Path(self.temp.name) / "private" / "index.sqlite"
+
+        # Create sample repo 1: desktop control
+        repo1 = self.root / "autogrammar" / "gillm"
+        repo1.mkdir(parents=True)
+        (repo1 / "README.md").write_text("# Gillm\n\nPC Desktop GUI control and key injection with xdotool and wtype.\n")
+        (repo1 / "pyproject.toml").write_text('[project]\nname="gillm"\nversion="0.1.0"\n')
+
+        # Create sample repo 2: terminal session monitoring
+        repo2 = self.root / "semcod" / "termbot"
+        repo2.mkdir(parents=True)
+        (repo2 / "README.md").write_text("# Termbot\n\nTerminal console session watcher and periodic reply automation.\n")
+        (repo2 / "pyproject.toml").write_text('[project]\nname="termbot"\nversion="0.1.0"\n')
+
+        index_fleet(self.db, self.root)
+
+    def test_synonym_expansion_desktop_control(self):
+        # Query in Polish with conversational framing and unaccented/inflected forms
+        query_text = "znalezienia projektow ktore umieja kontrolowac pulpit"
+        res = ask(self.db, query_text)
+        self.assertEqual(res["status"], "ok")
+        projects = [e["project"] for e in res["evidence"]]
+        self.assertIn("autogrammar/gillm", projects)
+
+    def test_stop_words_filtering(self):
+        ids = ["autogrammar/gillm", "semcod/termbot"]
+        # All conversational filler words should be stripped
+        q = compile_query("znalezienia wszystkich projektow ktore umieja kontrolowac w celu wykonania zadania", ids)
+        # Only meaningful search terms should remain
+        self.assertIn("kontrolowac", q.text)
+        self.assertNotIn("wszystkich", q.text)
+        self.assertNotIn("umieja", q.text)
+        self.assertNotIn("znalezienia", q.text)
+        self.assertNotIn("celu", q.text)
+
+    def test_explicit_or_operator(self):
+        # Query with explicit OR
+        res = ask(self.db, 'text:"wtype OR termbot"')
+        self.assertEqual(res["status"], "ok")
+        projects = {e["project"] for e in res["evidence"]}
+        self.assertIn("autogrammar/gillm", projects)
+        self.assertIn("semcod/termbot", projects)
+
+    def test_query_relaxation_multi_term(self):
+        # Query with terms across multiple domains: 'desktop console'
+        # Neither repo has BOTH words, but relaxed fallback will retrieve both!
+        res = ask(self.db, "desktop console")
+        self.assertEqual(res["status"], "ok")
+        projects = {e["project"] for e in res["evidence"]}
+        self.assertIn("autogrammar/gillm", projects)
+        self.assertIn("semcod/termbot", projects)
+
+    def test_ask_limit_parameter(self):
+        res1 = ask(self.db, "project:*", limit=1)
+        self.assertEqual(len(res1["evidence"]), 1)
+        self.assertEqual(res1["query"]["limit"], 1)
+
+        with self.assertRaises(ValueError):
+            ask(self.db, "project:*", limit=0)
+
+        with self.assertRaises(ValueError):
+            ask(self.db, "project:*", limit=999)
+
+    def test_generic_aliases_prevent_repo_hijacking(self):
+        ids = ["subactor/shell", "autogrammar/tillm", "semcod/termbot"]
+        # Searching for 'shell llm' must NOT hijack query to project:subactor/shell
+        q = compile_query("shell llm client drive", ids)
+        self.assertEqual(q.project, "*")
+        self.assertIn("shell", q.text)
+
+        # Searching for 'terminal reply' must NOT hijack query
+        q2 = compile_query("terminal session reply", ids)
+        self.assertEqual(q2.project, "*")
+
+    def test_conversational_task_phrase_does_not_force_task_topic(self):
+        ids = ["autogrammar/tillm", "semcod/termbot"]
+        q = compile_query("znalezienie projektu do wykonania zadania sprawdzania terminali", ids)
+        self.assertNotEqual(q.topic, "tasks")
+        self.assertNotEqual(q.kind, "task")
+
+        # But explicit task inquiries still resolve to tasks
+        q_tasks = compile_query("Jakie aktualne zadania ma semcod/termbot?", ids)
+        self.assertEqual(q_tasks.topic, "tasks")
+        self.assertEqual(q_tasks.kind, "task")
+
+    def test_intent_vocabulary_capabilities(self):
+        from subactor_search.intent_query import concepts
+        caps1 = concepts("sterowanie terminali sesji llm codex claude")
+        self.assertIn("terminal-control", caps1)
+
+        caps2 = concepts("kontrola pulpitu okna screenshot focus")
+        self.assertIn("desktop-gui-control", caps2)
+
+    def test_extract_project_code_intents(self):
+        from subactor_search.intent_code import extract_project_code_intents
+        from subactor_search.intent_adapters import adapt
+        import json
+
+        pkg = self.root / "semcod" / "agentx" / "src" / "agentx"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text('"""AgentX root."""\n')
+        (pkg / "driver.py").write_text(
+            'def drive_shell_llm_once(prompt: str) -> str:\n'
+            '    """Drive a shell LLM client prompt to terminal and return reply."""\n'
+            '    return prompt\n'
+        )
+
+        schema = extract_project_code_intents(self.root / "semcod" / "agentx")
+        self.assertIsNotNone(schema)
+        self.assertEqual(schema["system"]["type"], "code2schema")
+        self.assertTrue(len(schema["modules"]) >= 1)
+
+        doc = {"path": "code2schema.json", "body": json.dumps(schema), "digest": "dummy"}
+        records, _, _ = adapt(doc)
+        self.assertTrue(len(records) >= 1)
+        target = records[0]["target"]
+        self.assertEqual(target["symbol"], "drive_shell_llm_once")
+        self.assertIn("terminal-control", records[0]["capabilities"])

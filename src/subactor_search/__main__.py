@@ -61,7 +61,9 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                 if url.path == "/health":
                     result = status(db_path)
                 elif url.path == "/search":
-                    result = ask(db_path, get("q"), get("mode", "auto"))
+                    limit_val = get("limit")
+                    limit = int(limit_val) if limit_val.isdigit() else None
+                    result = ask(db_path, get("q"), get("mode", "auto"), limit=limit)
                     if fmt == "toon":
                         self.reply(200, format_ask_toon(result), content_type="text/plain; charset=utf-8")
                         return
@@ -245,6 +247,7 @@ def main(argv=None):
     search = commands.add_parser("ask", help="Query in DSL or Polish/English NL")
     search.add_argument("query")
     search.add_argument("--mode", choices=["auto", "dsl", "nl"], default="auto")
+    search.add_argument("--limit", type=int, default=None, help="Max results (1..50)")
     search.add_argument("--json", action="store_true")
     search.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
     intent_index = commands.add_parser("index-intents", help="Refresh bounded capability projections")
@@ -305,7 +308,10 @@ def main(argv=None):
     outdated_cmd.add_argument("--json", action="store_true")
     outdated_cmd.add_argument("--toon", action="store_true")
     serve = commands.add_parser("serve")
-    serve.add_argument("--port", type=int, default=8766)
+    extract_cmd = commands.add_parser("extract-intent", help="Extract code intents on the fly using autogrammar/code2schema or AST")
+    extract_cmd.add_argument("path", type=Path, help="Path to repository or Python source tree")
+    extract_cmd.add_argument("--json", action="store_true")
+    extract_cmd.add_argument("--toon", action="store_true")
     commands.add_parser("mcp", help="Run the read-only MCP stdio server")
     args = parser.parse_args(argv)
     try:
@@ -316,7 +322,7 @@ def main(argv=None):
             result = index_fleet(args.db, args.root, args.org, args.max_files, args.max_bytes,
                                  args.workers, progress)
         elif args.command == "ask":
-            result = ask(args.db, args.query, args.mode)
+            result = ask(args.db, args.query, args.mode, limit=args.limit)
             if args.toon:
                 print(format_ask_toon(result))
                 return 0
@@ -462,6 +468,37 @@ def main(argv=None):
             if not args.json:
                 print(format_outdated_console(result, summary_only=args.summary))
                 return 0
+        elif args.command == "extract-intent":
+            from .intent_code import extract_project_code_intents
+            from .intent_adapters import adapt
+            schema = extract_project_code_intents(args.path)
+            if not schema:
+                print(f"Nie znaleziono modułów Pythona w {args.path}", file=sys.stderr)
+                return 1
+            doc = {"path": "code2schema.json", "body": json.dumps(schema), "digest": "live"}
+            records, quality, gaps = adapt(doc)
+            result = {
+                "schema": "subactor.search/code-intents/v1",
+                "path": str(args.path),
+                "modules_count": len(schema.get("modules", [])),
+                "records_count": len(records),
+                "records": records,
+            }
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                return 0
+            print(f"Wyodrębniono {len(records)} intencji kodu z {args.path} ({len(schema.get('modules', []))} modułów):")
+            for r in records[:20]:
+                target = r.get("target", {})
+                sym = target.get("symbol", "")
+                fpath = target.get("reported_file", "").split("/")[-1]
+                caps = ", ".join(r.get("capabilities", []))
+                print(f"  [{r.get('stage')}] {sym} ({fpath}) -> [{caps}]")
+                if r.get("description"):
+                    print(f"      {r['description'][:80]}")
+            if len(records) > 20:
+                print(f"  ... i {len(records) - 20} kolejnych intencji")
+            return 0
         elif args.command == "status":
             result = status(args.db)
         elif args.command == "mcp":
