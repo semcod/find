@@ -185,3 +185,60 @@ class SearchImprovementTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_extract_code_intents_single_file_and_toon(self):
+        import json
+        import threading
+        import urllib.request
+        from io import StringIO
+        from contextlib import redirect_stdout
+        from subactor_search.intent_code import extract_project_code_intents, format_code_intents_toon
+        from subactor_search.intent_adapters import adapt
+        from subactor_search.__main__ import main, make_server
+
+        pkg = self.root / "semcod" / "agentx" / "src" / "agentx"
+        pkg.mkdir(parents=True, exist_ok=True)
+        single_file = pkg / "driver.py"
+        single_file.write_text(
+            'def drive_shell_llm_once(prompt: str) -> str:\n'
+            '    """Drive a shell LLM client prompt to terminal and return reply."""\n'
+            '    return prompt\n',
+            encoding="utf-8",
+        )
+        schema = extract_project_code_intents(single_file)
+        self.assertIsNotNone(schema)
+        self.assertEqual(len(schema["modules"]), 1)
+
+        doc = {"path": "code2schema.json", "body": json.dumps(schema), "digest": "live"}
+        records, _, _ = adapt(doc)
+        self.assertTrue(len(records) >= 1)
+
+        result = {
+            "schema": "subactor.search/code-intents/v1",
+            "path": str(single_file),
+            "modules_count": len(schema["modules"]),
+            "records_count": len(records),
+            "records": records,
+        }
+        toon_out = format_code_intents_toon(result)
+        self.assertIn("# toon: subactor.search/code-intents/v1", toon_out)
+        self.assertIn("drive_shell_llm_once", toon_out)
+        self.assertIn("terminal-control", toon_out)
+
+        out = StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(["extract-intent", str(single_file), "--toon"]), 0)
+        self.assertIn("# toon: subactor.search/code-intents/v1", out.getvalue())
+
+        server = make_server(self.db, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/intent/extract?path={single_file}&format=toon"
+            with urllib.request.urlopen(url) as response:
+                self.assertEqual(response.status, 200)
+                body = response.read().decode("utf-8")
+                self.assertIn("# toon: subactor.search/code-intents/v1", body)
+        finally:
+            server.shutdown()
+            server.server_close()

@@ -27,6 +27,8 @@ from .intent_search import (
     validate_pipeline_plan,
 )
 from .intent_query import intent_schema
+from .intent_code import extract_project_code_intents, format_code_intents_toon
+from .intent_adapters import adapt
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2024-11-05")
 SERVER_NAME = "subactor-search"
@@ -199,6 +201,24 @@ TOOLS += (
             "additionalProperties": False,
         },
     },
+    {
+        "name": "extract_code_intents",
+        "description": "Extract code intents (CQRS roles, capabilities, docstrings, side-effects) on the fly from a repository or Python file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Filesystem path to repository directory or Python source file.",
+                    "minLength": 1,
+                    "maxLength": 1000,
+                },
+                "format": {"type": "string", "enum": ["json", "toon"]},
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
 )
 TOOL_NAMES = frozenset(tool["name"] for tool in TOOLS)
 
@@ -359,6 +379,30 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             offline=args.get("offline", True),
         )
 
+    if name == "extract_code_intents":
+        args = _arguments(arguments, frozenset({"path", "format"}))
+        p_str = args.get("path")
+        if not isinstance(p_str, str) or not p_str.strip() or len(p_str) > 1000:
+            raise ValueError("path_must_be_1_to_1000_characters")
+        fmt = args.get("format", "json")
+        if fmt not in {"json", "toon"}:
+            raise ValueError("format_must_be_json_or_toon")
+        target_path = Path(p_str.strip())
+        if not target_path.exists():
+            raise ValueError("path_does_not_exist")
+        schema = extract_project_code_intents(target_path)
+        if not schema:
+            raise ValueError("no_python_modules_found")
+        doc = {"path": "code2schema.json", "body": json.dumps(schema), "digest": "live"}
+        records, _, _ = adapt(doc)
+        return {
+            "schema": "subactor.search/code-intents/v1",
+            "path": str(target_path),
+            "modules_count": len(schema.get("modules", [])),
+            "records_count": len(records),
+            "records": records,
+        }
+
     _arguments(arguments, frozenset())
     return intent_schema() if name == "intent_schema" else status(db_path)
 
@@ -383,7 +427,7 @@ def _tool_response(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             "isError": True,
         }
     fmt = arguments.get("format", "json") if isinstance(arguments, dict) else "json"
-    if fmt == "toon" and name in {"search_projects", "search_intents", "find_toolchain", "diagnose_pipeline_gap", "check_outdated_dependencies"}:
+    if fmt == "toon" and name in {"search_projects", "search_intents", "find_toolchain", "diagnose_pipeline_gap", "check_outdated_dependencies", "extract_code_intents"}:
         if name == "find_toolchain":
             text_content = format_toolchain_toon(payload)
         elif name == "diagnose_pipeline_gap":
@@ -393,6 +437,8 @@ def _tool_response(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
         elif name == "check_outdated_dependencies":
             from .outdated import format_outdated_toon
             text_content = format_outdated_toon(payload)
+        elif name == "extract_code_intents":
+            text_content = format_code_intents_toon(payload)
         else:
             text_content = format_ask_toon(payload)
     elif fmt == "mermaid" and name == "find_toolchain":

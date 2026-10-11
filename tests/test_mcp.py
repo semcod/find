@@ -65,7 +65,7 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(responses[0]["result"]["protocolVersion"], "2024-11-05")
         self.assertEqual(
             {tool["name"] for tool in responses[1]["result"]["tools"]},
-            {"search_projects", "list_projects", "index_status", "search_intents", "intent_schema", "find_toolchain", "validate_pipeline_plan", "simulate_pipeline_execution", "diagnose_pipeline_gap", "check_outdated_dependencies"},
+            {"search_projects", "list_projects", "index_status", "search_intents", "intent_schema", "find_toolchain", "validate_pipeline_plan", "simulate_pipeline_execution", "diagnose_pipeline_gap", "check_outdated_dependencies", "extract_code_intents"},
         )
         result = responses[2]["result"]
         self.assertFalse(result.get("isError", False))
@@ -188,6 +188,55 @@ class McpServerTests(unittest.TestCase):
         res_projects = responses[1]["result"]["structuredContent"]
         self.assertEqual(len(res_projects["evidence"]), 1)
         self.assertEqual(res_projects["query"]["limit"], 1)
+
+        self.assertTrue(responses[2]["result"]["isError"])
+        self.assertEqual(responses[2]["result"]["structuredContent"]["error"], "invalid_tool_arguments")
+
+    def test_extract_code_intents_tool(self):
+        py_file = Path(self.temp.name) / "fleet" / "alpha" / "widget" / "runner.py"
+        py_file.write_text(
+            'def run_widget_pipeline() -> None:\n'
+            '    """Execute the full widget verification pipeline."""\n'
+            '    pass\n',
+            encoding="utf-8",
+        )
+        responses = self.call(
+            {
+                "jsonrpc": "2.0",
+                "id": 30,
+                "method": "tools/call",
+                "params": {
+                    "name": "extract_code_intents",
+                    "arguments": {"path": str(py_file)},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 31,
+                "method": "tools/call",
+                "params": {
+                    "name": "extract_code_intents",
+                    "arguments": {"path": str(py_file), "format": "toon"},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 32,
+                "method": "tools/call",
+                "params": {
+                    "name": "extract_code_intents",
+                    "arguments": {"path": "/nonexistent/path/that/does/not/exist"},
+                },
+            },
+        )
+        res_json = responses[0]["result"]["structuredContent"]
+        self.assertEqual(res_json["schema"], "subactor.search/code-intents/v1")
+        self.assertEqual(res_json["records_count"], 1)
+        self.assertEqual(res_json["records"][0]["target"]["symbol"], "run_widget_pipeline")
+
+        res_toon = responses[1]["result"]["content"][0]["text"]
+        self.assertIn("# toon: subactor.search/code-intents/v1", res_toon)
+        self.assertIn("run_widget_pipeline", res_toon)
 
         self.assertTrue(responses[2]["result"]["isError"])
         self.assertEqual(responses[2]["result"]["structuredContent"]["error"], "invalid_tool_arguments")

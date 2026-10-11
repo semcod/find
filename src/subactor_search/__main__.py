@@ -81,6 +81,30 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                         return
                 elif url.path == "/intent/schema":
                     result = intent_schema()
+                elif url.path == "/intent/extract":
+                    p_str = get("path") or get("p")
+                    if not p_str:
+                        raise ValueError("Wymagany parametr: path lub p")
+                    target_path = Path(p_str)
+                    if not target_path.exists():
+                        raise ValueError(f"Ścieżka nie istnieje: {p_str}")
+                    from .intent_code import extract_project_code_intents, format_code_intents_toon
+                    from .intent_adapters import adapt
+                    schema = extract_project_code_intents(target_path)
+                    if not schema:
+                        raise ValueError(f"Nie znaleziono modułów Pythona w {p_str}")
+                    doc = {"path": "code2schema.json", "body": json.dumps(schema), "digest": "live"}
+                    records, quality, gaps = adapt(doc)
+                    result = {
+                        "schema": "subactor.search/code-intents/v1",
+                        "path": str(target_path),
+                        "modules_count": len(schema.get("modules", [])),
+                        "records_count": len(records),
+                        "records": records,
+                    }
+                    if fmt == "toon":
+                        self.reply(200, format_code_intents_toon(result), content_type="text/plain; charset=utf-8")
+                        return
                 elif url.path == "/toolchain":
                     inp = get("input") or get("in")
                     out = get("output") or get("out")
@@ -472,7 +496,7 @@ def main(argv=None):
                 print(format_outdated_console(result, summary_only=args.summary))
                 return 0
         elif args.command == "extract-intent":
-            from .intent_code import extract_project_code_intents
+            from .intent_code import extract_project_code_intents, format_code_intents_toon
             from .intent_adapters import adapt
             schema = extract_project_code_intents(args.path)
             if not schema:
@@ -487,6 +511,9 @@ def main(argv=None):
                 "records_count": len(records),
                 "records": records,
             }
+            if args.toon:
+                print(format_code_intents_toon(result))
+                return 0
             if args.json:
                 print(json.dumps(result, ensure_ascii=False, indent=2))
                 return 0
