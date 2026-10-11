@@ -3,14 +3,14 @@
   "schema": "wellmanifest.docs/document/v1",
   "id": "acceptance",
   "kind": "analysis",
-  "version": 6,
+  "version": 7,
   "title": "Semcod Search: implementacja, bieżące zadania i odbiór",
   "status": "implemented",
   "owner": "semcod/search",
   "created": "2026-09-09",
-  "updated": "2026-09-24",
-  "review_after": "2026-10-09",
-  "source_revision": "29adebac8e967378be93b20a10ffa3914be60c37",
+  "updated": "2026-10-11",
+  "review_after": "2026-11-11",
+  "source_revision": "6455767f40ecf89ae39a48d8a7c29fc96105f9cb",
   "affected_repositories": [
     "semcod/search"
   ],
@@ -25,7 +25,10 @@
     "https://github.com/semcod/search/pull/26",
     "https://github.com/semcod/planfile/pull/162",
     "https://github.com/subactor/reflex/pull/17",
-    "https://github.com/subactor/onedev-agent/pull/469"
+    "https://github.com/subactor/onedev-agent/pull/469",
+    "https://github.com/semcod/search/pull/61",
+    "https://github.com/semcod/search/pull/62",
+    "https://github.com/semcod/search/pull/63"
   ],
   "scope": "repository"
 }
@@ -87,9 +90,10 @@ Dokładny kod można odczytać przez:
 
     git show 3dcd061571a8cb78d2c98e8fcab7da2f32b9d5ac:subactor_search/search.py
 
-Walidacja lokalna: 23 testy oraz 7 subtestów przeszło przez pytest i włączony
-plugin governance. Obejmują prawdziwy HTTP, polskie pytania, izolację projektów,
-hash cytowania, aktualizacje i usunięcia FTS, filtr języka, błędny DSL, metaznaki
+Walidacja lokalna: 159 testów oraz 188 subtestów przeszło przez pytest i włączony
+plugin governance. Obejmują prawdziwy HTTP, polskie pytania z synonimami, izolację projektów,
+hash cytowania, aktualizacje i usunięcia FTS, filtr języka, zrelaksowane dopasowanie fallback,
+wyszukiwanie intencji kodu przez AST/code2schema, audyt przestarzałych zależności, metaznaki
 SQL, dowiązania, maskowanie, ignorowane pliki Git, brak HEAD i datowanie danych.
 
 Pomiar po pełnym odświeżeniu: Python 3.13.12, SQLite 3.53.0, lokalny Linux.
@@ -117,7 +121,8 @@ wydajności pod obciążeniem ani jakości semantycznej wszystkich możliwych py
 <!-- docs:section facts -->
 ## Fakty: interfejs i kontrakt
 
-CLI udostępnia index, ask, projects, status, benchmark, serve.
+CLI udostępnia index, ask, projects, status, benchmark, serve, outdated.
+Wbudowany serwer MCP udostępnia narzędzia wyszukiwania oraz audyt przestarzałych zależności (`check_outdated_dependencies`).
 HTTP jest tylko do odczytu, domyślnie 127.0.0.1:8766: GET /health,
 GET /search?q=...&mode=auto oraz GET /projects?pattern=owner/*.
 Serwer odrzuca obcy Host i żądania z Origin; nie udostępnia zapisu do indeksu
