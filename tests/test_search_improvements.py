@@ -382,3 +382,168 @@ class SearchImprovementTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_autoupdate_lifecycle(self):
+        import io
+        import json
+        import os
+        import time
+        from pathlib import Path
+        from unittest.mock import patch, MagicMock
+        from subactor_search.autoupdate import (
+            _is_newer,
+            _get_cache_dir,
+            _spawn_detached_check,
+            check_for_updates,
+        )
+
+        # 1. Test _is_newer version comparison
+        self.assertTrue(_is_newer("1.0.0", "0.9.0"))
+        self.assertFalse(_is_newer("0.9.0", "1.0.0"))
+        self.assertFalse(_is_newer("1.0.0", "1.0.0"))
+        self.assertTrue(_is_newer("0.2.1", "0.2.0"))
+
+        # Test fallback parser when packaging fails
+        with patch.dict("sys.modules", {"packaging": None, "packaging.version": None}):
+            self.assertTrue(_is_newer("2.1.0", "2.0.5"))
+            self.assertFalse(_is_newer("2.0.0", "2.1.0"))
+
+        # 2. Test _get_cache_dir
+        temp_path = Path(self.temp.name)
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": str(temp_path / "custom_cache")}):
+            cache_dir = _get_cache_dir("test_pkg")
+            self.assertTrue(cache_dir.is_dir())
+            self.assertEqual(cache_dir.parent.name, "custom_cache")
+
+        # 3. Test _spawn_detached_check
+        with patch("subprocess.Popen") as mock_popen:
+            _spawn_detached_check("test_pkg", "1.0.0", temp_path / "cache.json")
+            self.assertTrue(mock_popen.called)
+            call_kwargs = mock_popen.call_args[1]
+            self.assertTrue(call_kwargs.get("start_new_session"))
+
+        # Exception resilience in _spawn_detached_check
+        with patch("subprocess.Popen", side_effect=OSError("spawn failed")):
+            # Must not raise
+            _spawn_detached_check("test_pkg", "1.0.0", temp_path / "cache.json")
+
+        # 4. Test check_for_updates suppression in CI
+        with patch.dict(os.environ, {"CI": "1"}), patch("importlib.metadata.version") as mock_ver:
+            check_for_updates("test_pkg")
+            self.assertFalse(mock_ver.called)
+
+        with patch.dict(os.environ, {"NO_AUTOUPDATE": "1"}, clear=False), patch("importlib.metadata.version") as mock_ver:
+            check_for_updates("test_pkg")
+            self.assertFalse(mock_ver.called)
+
+        # Missing package metadata handled cleanly
+        with patch.dict(os.environ, {"CI": "", "NO_AUTOUPDATE": ""}, clear=False):
+            with patch("importlib.metadata.version", side_effect=Exception("PackageNotFoundError")):
+                check_for_updates("nonexistent_pkg_xyz")
+
+        # Notice output on stderr when cached version is newer
+        test_cache_dir = temp_path / "test_notice_cache" / "sample_tool"
+        test_cache_dir.mkdir(parents=True)
+        cache_file = test_cache_dir / "update_check.json"
+        cache_file.write_text(json.dumps({
+            "last_check": time.time(),
+            "current_version": "1.0.0",
+            "latest_version": "1.1.0",
+        }), encoding="utf-8")
+
+        stderr_buf = io.StringIO()
+        with patch.dict(os.environ, {"CI": "", "NO_AUTOUPDATE": "", "XDG_CACHE_HOME": str(temp_path / "test_notice_cache")}):
+            with patch("importlib.metadata.version", return_value="1.0.0"):
+                with patch("sys.stderr", stderr_buf):
+                    check_for_updates("sample_tool", ttl_seconds=86400)
+        notice = stderr_buf.getvalue()
+        self.assertIn("sample_tool", notice)
+        self.assertIn("1.0.0 → 1.1.0", notice)
+
+    def test_http_server_error_boundaries(self):
+        import json
+        import threading
+        import urllib.request
+        import urllib.error
+        from subactor_search.__main__ import make_server
+
+        server = make_server(self.db, port=0)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        base_url = f"http://127.0.0.1:{server.server_port}"
+
+        try:
+            # 1. 404 Not Found on unknown GET route
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"{base_url}/unknown_route_xyz")
+            self.assertEqual(ctx.exception.code, 404)
+
+            # 2. 400 Bad Request on missing parameters in /intent/extract
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"{base_url}/intent/extract")
+            self.assertEqual(ctx.exception.code, 400)
+
+            # 3. 400 Bad Request on non-existent path in /intent/extract
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"{base_url}/intent/extract?path=/path/does/not/exist/xyz")
+            self.assertEqual(ctx.exception.code, 400)
+
+            # 4. 400 Bad Request on missing input/output in /pipeline/validate
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"{base_url}/pipeline/validate")
+            self.assertEqual(ctx.exception.code, 400)
+
+            # 5. 400 Bad Request on missing input/output in /pipeline/simulate
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"{base_url}/pipeline/simulate")
+            self.assertEqual(ctx.exception.code, 400)
+
+            # 6. 400 Bad Request on missing input/output in /pipeline/diagnose
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"{base_url}/pipeline/diagnose")
+            self.assertEqual(ctx.exception.code, 400)
+
+            # 7. 400 Bad Request on missing input/output in /toolchain
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"{base_url}/toolchain")
+            self.assertEqual(ctx.exception.code, 400)
+
+            # 8. POST /pipeline/validate with valid JSON plan
+            req_valid = urllib.request.Request(
+                f"{base_url}/pipeline/validate",
+                data=b'{"steps": []}',
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_valid) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("valid", body)
+
+            # 9. POST /pipeline/simulate with valid JSON plan
+            req_sim = urllib.request.Request(
+                f"{base_url}/pipeline/simulate",
+                data=b'{"steps": []}',
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_sim) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("success", body)
+
+            # 10. POST to unknown endpoint -> 404
+            req_404 = urllib.request.Request(
+                f"{base_url}/other_endpoint",
+                data=b'{}',
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_404)
+            self.assertEqual(ctx.exception.code, 404)
+
+        finally:
+            server.shutdown()
+            server.server_close()
+
+

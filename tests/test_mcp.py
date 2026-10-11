@@ -195,9 +195,12 @@ class McpServerTests(unittest.TestCase):
     def test_extract_code_intents_tool(self):
         py_file = Path(self.temp.name) / "fleet" / "alpha" / "widget" / "runner.py"
         py_file.write_text(
-            'def run_widget_pipeline() -> None:\n'
-            '    """Execute the full widget verification pipeline."""\n'
-            '    pass\n',
+            'def get_widget_info() -> dict:\n'
+            '    """Returns widget info dictionary."""\n'
+            '    return {"name": "widget"}\n\n'
+            'def save_widget_data(data: str) -> None:\n'
+            '    """Persist widget data to storage."""\n'
+            '    open("/tmp/w", "w").write(data)\n',
             encoding="utf-8",
         )
         responses = self.call(
@@ -252,35 +255,53 @@ class McpServerTests(unittest.TestCase):
                 "method": "tools/call",
                 "params": {
                     "name": "extract_code_intents",
+                    "arguments": {"path": str(py_file), "role": "orchestrator"},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 36,
+                "method": "tools/call",
+                "params": {
+                    "name": "extract_code_intents",
                     "arguments": {"path": str(py_file), "role": "invalid_role"},
                 },
             },
         )
         res_json = responses[0]["result"]["structuredContent"]
         self.assertEqual(res_json["schema"], "subactor.search/code-intents/v1")
-        self.assertEqual(res_json["records_count"], 1)
-        self.assertEqual(res_json["records"][0]["target"]["symbol"], "run_widget_pipeline")
+        self.assertEqual(res_json["records_count"], 2)
+        symbols = [r["target"]["symbol"] for r in res_json["records"]]
+        self.assertIn("get_widget_info", symbols)
+        self.assertIn("save_widget_data", symbols)
 
         res_toon = responses[1]["result"]["content"][0]["text"]
         self.assertIn("# toon: subactor.search/code-intents/v1", res_toon)
-        self.assertIn("run_widget_pipeline", res_toon)
+        self.assertIn("get_widget_info", res_toon)
 
         self.assertTrue(responses[2]["result"]["isError"])
         self.assertEqual(responses[2]["result"]["structuredContent"]["error"], "invalid_tool_arguments")
 
-        # Response 33: role="query" matches run_widget_pipeline
-        res_match = responses[3]["result"]["structuredContent"]
-        self.assertEqual(res_match["records_count"], 1)
-        self.assertEqual(res_match["role_filter"], "query")
+        # Response 33: role="query" matches get_widget_info
+        res_query = responses[3]["result"]["structuredContent"]
+        self.assertEqual(res_query["records_count"], 1)
+        self.assertEqual(res_query["role_filter"], "query")
+        self.assertEqual(res_query["records"][0]["target"]["symbol"], "get_widget_info")
 
-        # Response 34: role="command" produces 0 records
-        res_nomatch = responses[4]["result"]["structuredContent"]
-        self.assertEqual(res_nomatch["records_count"], 0)
-        self.assertEqual(res_nomatch["role_filter"], "command")
+        # Response 34: role="command" matches save_widget_data
+        res_cmd = responses[4]["result"]["structuredContent"]
+        self.assertEqual(res_cmd["records_count"], 1)
+        self.assertEqual(res_cmd["role_filter"], "command")
+        self.assertEqual(res_cmd["records"][0]["target"]["symbol"], "save_widget_data")
 
-        # Response 35: invalid role returns error
-        self.assertTrue(responses[5]["result"]["isError"])
-        self.assertEqual(responses[5]["result"]["structuredContent"]["error"], "invalid_tool_arguments")
+        # Response 35: role="orchestrator" produces 0 records
+        res_orch = responses[5]["result"]["structuredContent"]
+        self.assertEqual(res_orch["records_count"], 0)
+        self.assertEqual(res_orch["role_filter"], "orchestrator")
+
+        # Response 36: invalid role returns error
+        self.assertTrue(responses[6]["result"]["isError"])
+        self.assertEqual(responses[6]["result"]["structuredContent"]["error"], "invalid_tool_arguments")
 
 
 if __name__ == "__main__":
