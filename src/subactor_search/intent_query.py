@@ -14,7 +14,7 @@ from .query import fold
 VERSION = "intent-vocabulary/v5"
 INTENT_URI = "search://intent/query"
 PIPELINE_STAGES = {"extract", "validate", "generate", "execute"}
-QUERY_FIELDS = {"capability", "project", "org", "input", "output", "effect", "limit", "io", "text", "domain", "stage", "chain", "toolchain"}
+QUERY_FIELDS = {"capability", "project", "org", "input", "output", "effect", "limit", "io", "text", "domain", "stage", "chain", "toolchain", "rerank"}
 # Every group must match. These rules describe capabilities, independently of
 # repository identity. Explicit contracts can add other canonical capability IDs.
 VOCABULARY = {
@@ -134,6 +134,7 @@ class IntentQuery:
     limit: int = 5
     text: str = ""
     chain: str = ""
+    rerank: bool = False
     mode: str = "dsl"
 
     def fields(self):
@@ -147,6 +148,8 @@ class IntentQuery:
             fields["text"] = self.text
         if self.io != "inferred":
             fields["io"] = self.io
+        if self.rerank:
+            fields["rerank"] = "true"
         return {k: v for k, v in fields.items() if v not in ("", "*")}
 
     @property
@@ -236,6 +239,10 @@ def compile_intent(text, mode="auto"):
                 if value not in {"declared", "inferred"}:
                     raise ValueError("io = declared|inferred")
                 query.io = value
+            elif key == "rerank":
+                if value.lower() not in {"true", "false", "1", "0", "llm"}:
+                    raise ValueError("rerank = true|false|llm")
+                query.rerank = value.lower() in {"true", "1", "llm"}
             else:
                 if len(value) > 200 or not re.fullmatch(r"[\w.*?/-]+", value):
                     raise ValueError("Nieprawidłowy filtr: " + key)
@@ -301,6 +308,8 @@ def intent_schema():
             "uri": {"operation": INTENT_URI, "effects": "none", "compilation_executes": False},
             "io_modes": {"inferred": "Allow declared or vocabulary-inferred I/O (compatible default)",
                          "declared": "Require explicit I/O on the same evidence record"},
+            "rerank_modes": {"false": "Standard deterministic query matching",
+                             "true": "Hybrid candidate retrieval with optional bounded LLM reranking"},
             "semantics": "All requested capabilities, lexical tokens and explicit filters must match one evidence record.",
             "lexical": {"field": "text", "max_characters": 300, "max_tokens": 16,
                         "sources": ["description", "operation_uri"], "equivalence_verified": False,

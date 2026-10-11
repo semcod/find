@@ -93,6 +93,10 @@ TOOLS += (
                     "enum": ["declared", "inferred"],
                     "description": "Filter by strict declared I/O or allow inferred semantic I/O.",
                 },
+                "rerank": {
+                    "type": "boolean",
+                    "description": "Enable bounded LLM reranking for candidate ordering.",
+                },
                 "format": {"type": "string", "enum": ["json", "toon"]},
             },
             "required": ["query"],
@@ -205,7 +209,7 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
         raise LookupError("tool_not_found")
 
     if name in {"search_projects", "search_intents"}:
-        allowed = frozenset({"query", "mode", "format", "io"}) if name == "search_intents" else frozenset({"query", "mode", "format"})
+        allowed = frozenset({"query", "mode", "format", "io", "rerank"}) if name == "search_intents" else frozenset({"query", "mode", "format"})
         args = _arguments(arguments, allowed)
         query = args.get("query")
         if not isinstance(query, str) or not query.strip() or len(query) > 2000:
@@ -220,7 +224,10 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             io_param = args.get("io")
             if io_param is not None and io_param not in {"declared", "inferred"}:
                 raise ValueError("io_must_be_declared_or_inferred")
-            return search_intents(db_path, query, mode, io=io_param)
+            rerank_param = args.get("rerank")
+            if rerank_param is not None and not isinstance(rerank_param, bool):
+                raise ValueError("rerank_must_be_boolean")
+            return search_intents(db_path, query, mode, io=io_param, rerank=rerank_param)
         return ask(db_path, query, mode)
 
     if name == "list_projects":
