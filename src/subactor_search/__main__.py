@@ -61,7 +61,10 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                         self.reply(200, format_ask_toon(result), content_type="text/plain; charset=utf-8")
                         return
                 elif url.path == "/intent":
-                    result = search_intents(db_path, get("q"), get("mode", "auto"))
+                    q = get("query") or get("q")
+                    if not q:
+                        raise ValueError("Wymagany parametr: query lub q")
+                    result = search_intents(db_path, q, get("mode", "auto"), io=get("io"))
                     if fmt == "toon":
                         self.reply(200, format_intent_toon(result), content_type="text/plain; charset=utf-8")
                         return
@@ -233,6 +236,7 @@ def main(argv=None):
     intent = commands.add_parser("intent", help="Retrieve declared capabilities using PL/EN NL or typed DSL")
     intent.add_argument("query")
     intent.add_argument("--mode", choices=["auto", "dsl", "nl"], default="auto")
+    intent.add_argument("--io", choices=["declared", "inferred"], help="Filter by declared-only or allow inferred I/O")
     intent.add_argument("--json", action="store_true")
     intent.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
     commands.add_parser("intent-schema", help="Show supported concepts, filters and interpretation limits")
@@ -296,15 +300,22 @@ def main(argv=None):
         elif args.command == "intent-schema":
             result = intent_schema()
         elif args.command == "intent":
-            result = search_intents(args.db, args.query, args.mode)
+            result = search_intents(args.db, args.query, args.mode, io=args.io)
             if args.toon:
                 print(format_intent_toon(result))
                 return 0
             if not args.json:
                 print(f'DSL: {result["dsl"]}\nCzas: {result["elapsed_ms"]} ms')
+                cov = result.get("query_coverage", {})
+                if cov:
+                    print(f'Pokrycie: {cov.get("total_hits")} wyników (deklarowane: {cov.get("declared_io_hits")}, inferowane: {cov.get("inferred_io_hits")})')
                 for hit in result["results"]:
                     ev = hit["match"]["evidence"]
-                    print(f'{hit["project"]}: {hit["match"]["description"]}\n  {ev["uri"]} sha256:{ev["sha256"]}')
+                    expl = hit.get("match_explanation", {})
+                    print(f'{hit["project"]}: {hit["match"]["description"]}')
+                    if expl.get("summary"):
+                        print(f'  Dopasowanie: {expl["summary"]}')
+                    print(f'  {ev["uri"]} sha256:{ev["sha256"]}')
                 print("Snapshot deklaracji i raportów; działanie projektu nie zostało zweryfikowane.")
                 return 0
         elif args.command == "toolchain":

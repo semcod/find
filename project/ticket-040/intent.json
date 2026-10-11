@@ -1,0 +1,29 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-040",
+  "summary": "Expose declared versus inferred I-O matching and coverage in intent search",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-040/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/intent_search.py",
+    "src/subactor_search/intent_query.py",
+    "src/subactor_search/__main__.py",
+    "src/subactor_search/mcp_server.py",
+    "tests/test_intent.py",
+    "tests/test_intent_matching.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}

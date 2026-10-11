@@ -288,8 +288,8 @@ def compile_intent(text, mode="auto"):
                 query.stage = "execute"
         query.capabilities = tuple(concepts(normalized))
         query.mode = "nl"
-    if not query.capabilities and not query.text and not query.domain and not query.stage and not query.chain:
-        raise ValueError("Nie rozpoznano wspieranej intencji. Zobacz intent-schema lub podaj capability:, domain:, stage:, chain: lub jawne leksykalne text:.")
+    if not query.capabilities and not query.text and not query.domain and not query.stage and not query.chain and not query.input and not query.output:
+        raise ValueError("Nie rozpoznano wspieranej intencji. Zobacz intent-schema lub podaj capability:, domain:, stage:, chain:, input:, output: lub jawne leksykalne text:.")
     return query
 
 

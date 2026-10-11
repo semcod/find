@@ -75,7 +75,30 @@ TOOLS: tuple[dict[str, Any], ...] = (
     },
 )
 TOOLS += (
-    {**TOOLS[0], "name": "search_intents", "description": "Find typed declared capabilities with source hashes; PL/EN controlled vocabulary or capability DSL. Read-only."},
+    {
+        "name": "search_intents",
+        "description": "Find typed declared capabilities with source hashes; PL/EN controlled vocabulary or capability DSL. Read-only.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Search DSL or Polish/English natural-language query.",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                },
+                "mode": {"type": "string", "enum": ["auto", "dsl", "nl"]},
+                "io": {
+                    "type": "string",
+                    "enum": ["declared", "inferred"],
+                    "description": "Filter by strict declared I/O or allow inferred semantic I/O.",
+                },
+                "format": {"type": "string", "enum": ["json", "toon"]},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    },
     {"name": "intent_schema", "description": "Supported intent capabilities, filters and interpretation limits.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {
@@ -182,7 +205,8 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
         raise LookupError("tool_not_found")
 
     if name in {"search_projects", "search_intents"}:
-        args = _arguments(arguments, frozenset({"query", "mode", "format"}))
+        allowed = frozenset({"query", "mode", "format", "io"}) if name == "search_intents" else frozenset({"query", "mode", "format"})
+        args = _arguments(arguments, allowed)
         query = args.get("query")
         if not isinstance(query, str) or not query.strip() or len(query) > 2000:
             raise ValueError("query_must_be_1_to_2000_characters")
@@ -192,7 +216,12 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
         fmt = args.get("format", "json")
         if fmt not in {"json", "toon"}:
             raise ValueError("format_must_be_json_or_toon")
-        return (search_intents if name == "search_intents" else ask)(db_path, query, mode)
+        if name == "search_intents":
+            io_param = args.get("io")
+            if io_param is not None and io_param not in {"declared", "inferred"}:
+                raise ValueError("io_must_be_declared_or_inferred")
+            return search_intents(db_path, query, mode, io=io_param)
+        return ask(db_path, query, mode)
 
     if name == "list_projects":
         args = _arguments(arguments, frozenset({"pattern", "limit"}))
