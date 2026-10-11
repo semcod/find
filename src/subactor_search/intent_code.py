@@ -1,0 +1,207 @@
+"""On-the-fly code intent extraction integrating autogrammar/code2schema and AST analysis.
+
+Extracts CQRS roles (Command, Query, Orchestrator), function docstrings,
+side-effects, and capabilities directly from repository source code on the fly.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# Search paths for autogrammar/code2schema
+CODE2SCHEMA_CANDIDATE_PATHS = [
+    Path("/home/tom/github/autogrammar/code2schema"),
+    Path(__file__).resolve().parent.parent.parent.parent / "autogrammar" / "code2schema",
+]
+
+
+def _try_import_code2schema():
+    """Attempt to import code2schema, adding candidate path if needed."""
+    try:
+        import code2schema  # type: ignore
+        return code2schema
+    except ImportError:
+        pass
+
+    for candidate in CODE2SCHEMA_CANDIDATE_PATHS:
+        if candidate.exists() and (candidate / "code2schema").exists():
+            import sys
+            candidate_str = str(candidate)
+            if candidate_str not in sys.path:
+                sys.path.insert(0, candidate_str)
+            try:
+                import code2schema  # type: ignore
+                return code2schema
+            except ImportError:
+                continue
+    return None
+
+
+def _classify_cqrs_role(name: str, docstring: str | None, calls: list[str]) -> str:
+    """Classify function into CQRS role: command, query, orchestrator, or unknown."""
+    lower_name = name.lower()
+    doc_lower = (docstring or "").lower()
+    
+    # Query prefixes & keywords
+    if any(lower_name.startswith(p) for p in ("get_", "is_", "has_", "find_", "search_", "list_", "read_", "check_", "detect_", "resolve_")):
+        if any(c in calls for c in ("run", "execute", "Popen", "call", "send", "post", "drive")):
+            return "orchestrator"
+        return "query"
+
+    # Command prefixes & keywords
+    if any(lower_name.startswith(p) for p in ("set_", "save_", "update_", "delete_", "remove_", "write_", "create_", "add_", "apply_", "insert_", "append_")):
+        return "command"
+
+    # Orchestrator prefixes & keywords
+    if any(lower_name.startswith(p) for p in ("run_", "execute_", "start_", "launch_", "drive_", "dispatch_", "bootstrap_", "orchestrate_")):
+        return "orchestrator"
+
+    if any(k in doc_lower for k in ("persist", "modify", "mutate", "writes", "updates", "creates")):
+        return "command"
+    if any(k in doc_lower for k in ("returns", "reads", "checks", "verifies", "queries")):
+        return "query"
+    if any(k in doc_lower for k in ("orchestrates", "coordinates", "drives", "launches", "runs")):
+        return "orchestrator"
+
+    if len(calls) > 4:
+        return "orchestrator"
+    return "query" if "return" in doc_lower else "unknown"
+
+
+def _detect_side_effects(calls: list[str]) -> list[str]:
+    effects = set()
+    for call in calls:
+        c_lower = call.lower()
+        if any(k in c_lower for k in ("write", "open", "unlink", "mkdir", "rmdir", "remove", "chmod")):
+            effects.add("filesystem")
+        elif any(k in c_lower for k in ("http", "request", "get", "post", "socket", "connect", "urllib")):
+            effects.add("network")
+        elif any(k in c_lower for k in ("system", "popen", "subprocess", "call", "kill", "spawn", "environ")):
+            effects.add("system")
+        elif any(k in c_lower for k in ("execute", "commit", "cursor", "db", "sql")):
+            effects.add("database")
+    return sorted(effects)
+
+
+def _ast_extract_module(path: Path) -> dict[str, Any] | None:
+    """Lightweight built-in AST extractor for a Python module."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(text, filename=str(path))
+    except Exception:
+        return None
+
+    functions = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            docstring = ast.get_docstring(node)
+            calls = []
+            for child in ast.walk(node):
+                if isinstance(child, ast.Call):
+                    if isinstance(child.func, ast.Name):
+                        calls.append(child.func.id)
+                    elif isinstance(child.func, ast.Attribute):
+                        calls.append(child.func.attr)
+
+            role = _classify_cqrs_role(node.name, docstring, calls)
+            side_effects = _detect_side_effects(calls)
+            functions.append({
+                "name": node.name,
+                "role": role,
+                "docstring": docstring,
+                "calls": calls[:16],
+                "side_effects": side_effects,
+                "is_async": isinstance(node, ast.AsyncFunctionDef),
+                "line": getattr(node, "lineno", 1),
+            })
+
+    return {
+        "path": str(path),
+        "functions": functions,
+    }
+
+
+EXCLUDE_DIRS = frozenset({
+    "venv", ".venv", "node_modules", ".git", ".idea", ".cursor",
+    "dist", "build", "tests", "test", "__pycache__", ".pytest_cache",
+    ".ruff_cache", ".code2llm_cache", ".worktrees",
+})
+
+
+def _collect_py_files(repo_root: Path, max_files: int = 64) -> list[Path]:
+    """Fast, safe collection of Python source files skipping non-product directories."""
+    import os
+    py_files = []
+    # If src/ exists, search under src/ first
+    search_root = repo_root / "src" if (repo_root / "src").is_dir() else repo_root
+    for root, dirs, files in os.walk(search_root):
+        dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS and not d.startswith(".")]
+        for f in files:
+            if f.endswith(".py") and not f.startswith("."):
+                py_files.append(Path(root) / f)
+                if len(py_files) >= max_files:
+                    return py_files
+    return py_files
+
+
+def extract_project_code_intents(repo_root: Path, max_modules: int = 32, max_functions: int = 128) -> dict[str, Any] | None:
+    """Extract code intents from a repository using code2schema or AST fallback.
+    
+    Returns a dict matching code2schema SchemaIR specification:
+    {
+      "system": {"type": "code2schema", "version": "0.1"},
+      "modules": [...]
+    }
+    """
+    repo_root = Path(repo_root)
+    if not repo_root.exists():
+        return None
+
+    py_files = _collect_py_files(repo_root, max_files=max_modules * 2)
+    if not py_files:
+        return None
+
+    # 1. Try code2schema if available
+    c2s = _try_import_code2schema()
+    if c2s is not None:
+        try:
+            modules = []
+            for fpath in py_files:
+                mod = c2s.extract_module(fpath)
+                if mod is not None:
+                    modules.append(mod)
+                if len(modules) >= max_modules:
+                    break
+            if modules:
+                schema_ir = c2s.analyze(modules)
+                data = schema_ir.model_dump()
+                if isinstance(data, dict) and "system" in data and "modules" in data:
+                    return data
+        except Exception as e:
+            logger.debug("code2schema extraction failed, falling back to AST: %s", e)
+
+    # 2. Resilient AST fallback
+    collected_modules = []
+    total_funcs = 0
+    for py_path in py_files:
+        mod = _ast_extract_module(py_path)
+        if mod and mod["functions"]:
+            mod["functions"] = mod["functions"][:max_functions]
+            collected_modules.append(mod)
+            total_funcs += len(mod["functions"])
+            if len(collected_modules) >= max_modules or total_funcs >= max_functions:
+                break
+
+    if not collected_modules:
+        return None
+
+    return {
+        "system": {"type": "code2schema", "version": "0.1"},
+        "modules": collected_modules,
+    }

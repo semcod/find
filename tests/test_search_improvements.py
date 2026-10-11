@@ -74,3 +74,59 @@ class SearchImprovementTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             ask(self.db, "project:*", limit=999)
+
+    def test_generic_aliases_prevent_repo_hijacking(self):
+        ids = ["subactor/shell", "autogrammar/tillm", "semcod/termbot"]
+        # Searching for 'shell llm' must NOT hijack query to project:subactor/shell
+        q = compile_query("shell llm client drive", ids)
+        self.assertEqual(q.project, "*")
+        self.assertIn("shell", q.text)
+
+        # Searching for 'terminal reply' must NOT hijack query
+        q2 = compile_query("terminal session reply", ids)
+        self.assertEqual(q2.project, "*")
+
+    def test_conversational_task_phrase_does_not_force_task_topic(self):
+        ids = ["autogrammar/tillm", "semcod/termbot"]
+        q = compile_query("znalezienie projektu do wykonania zadania sprawdzania terminali", ids)
+        self.assertNotEqual(q.topic, "tasks")
+        self.assertNotEqual(q.kind, "task")
+
+        # But explicit task inquiries still resolve to tasks
+        q_tasks = compile_query("Jakie aktualne zadania ma semcod/termbot?", ids)
+        self.assertEqual(q_tasks.topic, "tasks")
+        self.assertEqual(q_tasks.kind, "task")
+
+    def test_intent_vocabulary_capabilities(self):
+        from subactor_search.intent_query import concepts
+        caps1 = concepts("sterowanie terminali sesji llm codex claude")
+        self.assertIn("terminal-control", caps1)
+
+        caps2 = concepts("kontrola pulpitu okna screenshot focus")
+        self.assertIn("desktop-gui-control", caps2)
+
+    def test_extract_project_code_intents(self):
+        from subactor_search.intent_code import extract_project_code_intents
+        from subactor_search.intent_adapters import adapt
+        import json
+
+        pkg = self.root / "semcod" / "agentx" / "src" / "agentx"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text('"""AgentX root."""\n')
+        (pkg / "driver.py").write_text(
+            'def drive_shell_llm_once(prompt: str) -> str:\n'
+            '    """Drive a shell LLM client prompt to terminal and return reply."""\n'
+            '    return prompt\n'
+        )
+
+        schema = extract_project_code_intents(self.root / "semcod" / "agentx")
+        self.assertIsNotNone(schema)
+        self.assertEqual(schema["system"]["type"], "code2schema")
+        self.assertTrue(len(schema["modules"]) >= 1)
+
+        doc = {"path": "code2schema.json", "body": json.dumps(schema), "digest": "dummy"}
+        records, _, _ = adapt(doc)
+        self.assertTrue(len(records) >= 1)
+        target = records[0]["target"]
+        self.assertEqual(target["symbol"], "drive_shell_llm_once")
+        self.assertIn("terminal-control", records[0]["capabilities"])

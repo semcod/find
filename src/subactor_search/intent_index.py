@@ -8,6 +8,7 @@ from .indexer import discover, safe_file, digest, now, git, extract_profile, red
 from .intent_adapters import adapt, projected_description, VERSION as ADAPTER_VERSION
 from .intent_query import VERSION as VOCAB_VERSION
 from .intent_sources import declared_sources
+from .intent_code import extract_project_code_intents
 from .storage import connect
 
 SOURCES = ('dsl-manifest.json', 'README.md', 'readme.md', 'SUMD.md', 'sumd.md',
@@ -85,6 +86,16 @@ def acquire_intents(item, previous_fingerprint=None, snapshot=None):
                 gaps.append(path + ':invalid_utf8')
                 continue
             docs.append({'path': path, 'body': body, 'digest': digest(raw), 'format': source['format']})
+        has_schema = any(d['path'] in ('schema.json', 'project_schema.json') for d in docs)
+        if not has_schema:
+            try:
+                code_schema = extract_project_code_intents(repo)
+                if code_schema and code_schema.get('modules'):
+                    code_body = json.dumps(code_schema)
+                    code_digest = digest(code_body.encode('utf-8'))
+                    docs.append({'path': 'code2schema.json', 'body': code_body, 'digest': code_digest, 'format': 'auto'})
+            except Exception:
+                pass
         coverage = {'sources': [{'path': d['path'], 'sha256': d['digest'], 'format': d['format']} for d in docs],
                     'gaps': gaps, 'bounded': True, 'runtime_verified': False,
                     'selection': 'fixed root artifact allowlist' if not extra else 'root artifacts plus explicitly declared sources', 'bytes': total}

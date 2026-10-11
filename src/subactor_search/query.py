@@ -20,7 +20,7 @@ TOPICS = {
 TOPIC_WORDS = {
     "tasks": ("zadan", "zadani", "ticket", "task"),
     "overview": ("czym", "sluzy", "robi", "purpose", "about"),
-    "stack": ("technolog", "jezyk", "stack", "framework", "napisan"),
+    "stack": ("technolog", "jezyk", "stack", "framework", "napisany", "napisana", "napisane", "napisano"),
     "install": ("uruchom", "instal", "start", "run"),
     "tests": ("test", "testow", "sprawdzic", "coverage"),
     "dependencies": ("zalezn", "dependenc", "wymaga"),
@@ -53,6 +53,8 @@ GENERIC_ALIASES = STOP | set(TOPICS) | {
     "dsl", "nl", "nlp", "llm", "api", "cli", "mcp", "http", "json", "yaml",
     "python", "javascript", "typescript", "rust", "sql", "sqlite", "code",
     "docs", "documentation", "search", "test", "tests", "data", "schema",
+    "shell", "terminal", "agent", "agents", "session", "sessions", "pc",
+    "desktop", "bot", "drive", "driver", "tools", "tool", "client", "clients",
 }
 
 
@@ -124,9 +126,11 @@ def parse_nl(text, project_ids):
         if matches:
             query.project = matches[0]
             normalized = normalized.replace(fold(matches[0].split("/", 1)[1]), " ")
+    topic_normalized = re.sub(r"\b(wykonan\w*|cel\w*|tak\w*|dan\w*|zrobion\w*)\s+zadan\w*\b", " ", normalized)
     words = re.findall(r"[\w+#.-]+", normalized)
+    topic_words = re.findall(r"[\w+#.-]+", topic_normalized)
     for topic, prefixes in TOPIC_WORDS.items():
-        if any(word.startswith(prefixes) for word in words):
+        if any(word.startswith(prefixes) for word in topic_words):
             query.topic = topic
             break
     # A topic is a convenience filter; meaningful terms beyond its trigger are retained.
@@ -208,6 +212,19 @@ SYNONYMS = {
     "paczka": ["package", "module", "library"], "paczki": ["package", "packages", "module"],
     "paczke": ["package", "module"], "narzedzie": ["tool", "utility"],
     "narzedzia": ["tool", "tools", "utilities"],
+    # Ecosystem drivers & clients
+    "tillm": ["tillm", "shell", "terminal", "client", "agent", "driver"],
+    "gillm": ["gillm", "gui", "desktop", "window", "automation"],
+    "hillm": ["hillm", "hardware", "device", "input", "mouse", "keyboard"],
+    "shell": ["shell", "terminal", "console", "pty", "tty", "bash"],
+    "klient": ["client", "agent", "session", "llm"],
+    "klienta": ["client", "agent", "session"],
+    "klientow": ["clients", "agents", "sessions"],
+    "klienty": ["clients", "agents", "sessions"],
+    "sterownik": ["driver", "controller", "control"],
+    "sterowniki": ["drivers", "controllers", "control"],
+    "driver": ["driver", "controller", "control", "drive"],
+    "drives": ["driver", "drive", "control"],
 }
 
 

@@ -183,6 +183,48 @@ def ask(db_path, text, mode="auto", timeout=12, limit=None):
                 by_id = {r["id"]: r for r in db.execute(sql, [expression] + row_ids)}
                 rows = [by_id[i] for i in row_ids]
 
+            # Intent bridging: if query expresses semantic capabilities, supplement rows
+            # with projects providing those capabilities if not already present.
+            if query.text and len(rows) < query.limit:
+                try:
+                    from .intent_query import concepts
+                    detected_caps = concepts(query.text)
+                    if detected_caps:
+                        has_intent_tbl = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='intent_records'").fetchone()
+                        if has_intent_tbl:
+                            existing_projects = {r["project"] for r in rows}
+                            intent_where = where.replace("p.", "ip.")
+                            intent_sql = f"""
+                                SELECT DISTINCT ir.project, ir.body 
+                                FROM intent_records ir
+                                JOIN intent_projects ip ON ip.id = ir.project
+                                WHERE ({intent_where})
+                            """
+                            matching_intent_rows = db.execute(intent_sql, params).fetchall()
+                            for irow in matching_intent_rows:
+                                if len(rows) >= query.limit:
+                                    break
+                                proj_id = irow["project"]
+                                if proj_id in existing_projects:
+                                    continue
+                                try:
+                                    body_data = json.loads(irow["body"])
+                                    r_caps = body_data.get("capabilities", [])
+                                    if any(c in detected_caps for c in r_caps):
+                                        doc_row = db.execute(
+                                            "SELECT d.*, p.path AS project_path, p.head, p.indexed_at, substr(d.body,1,600) AS excerpt "
+                                            "FROM documents d JOIN projects p ON p.id=d.project "
+                                            "WHERE d.project=? ORDER BY CASE WHEN lower(d.path)='readme.md' THEN 0 ELSE 1 END LIMIT 1",
+                                            (proj_id,)
+                                        ).fetchone()
+                                        if doc_row:
+                                            rows.append(doc_row)
+                                            existing_projects.add(proj_id)
+                                except Exception:
+                                    continue
+                except Exception:
+                    pass
+
         else:
             sql = ("SELECT d.*,p.path AS project_path,p.head,p.indexed_at,substr(d.body,1,1200) AS excerpt,"
                    "0 AS score FROM documents d JOIN projects p ON p.id=d.project WHERE " +

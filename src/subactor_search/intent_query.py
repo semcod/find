@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .query import fold
 
-VERSION = "intent-vocabulary/v5"
+VERSION = "intent-vocabulary/v6"
 INTENT_URI = "search://intent/query"
 PIPELINE_STAGES = {"extract", "validate", "generate", "execute"}
 QUERY_FIELDS = {"capability", "project", "org", "input", "output", "effect", "limit", "io", "text", "domain", "stage", "chain", "toolchain", "rerank"}
@@ -105,6 +105,35 @@ VOCABULARY = {
         "stage": "generate",
         "groups": [r"\b(documen\w*|dokument\w*)", r"\b(gener\w*|tworz\w*)"],
         "inputs": ["source-code"], "outputs": ["documentation"],
+    },
+    "terminal-control": {
+        "label": "Terminal and shell LLM agent driving, process monitoring and input response",
+        "stage": "execute",
+        "groups": [
+            r"\b(terminal\w*|shell\w*|konsol\w*|pty|tty|tab\w*|karta\w*|repl|headless|client\w*|klient\w*)\b",
+            r"\b(agent\w*|llm\w*|codex|claude|agy|aider|gemini|opencode|qwen|devin|sesj\w*|session\w*|prompt\w*)\b",
+            r"\b(control\w*|drive\w*|driv\w*|sterow\w*|kontrolow\w*|zarzadz\w*|repl\w*|odpowied\w*|respond\w*|wait\w*|oczekuj\w*|inject\w*|input\w*|uruchom\w*|launch\w*|run\w*)\b",
+        ],
+        "inputs": ["terminal-session", "natural-language"], "outputs": ["terminal-response", "agent-action"],
+    },
+    "desktop-gui-control": {
+        "label": "Desktop GUI window management, screen inspection and user input injection",
+        "stage": "execute",
+        "groups": [
+            r"\b(desktop\w*|pulpit\w*|gui\w*|window\w*|okn\w*|screen\w*|ekran\w*|display\w*)\b",
+            r"\b(control\w*|sterow\w*|kontrolow\w*|focus\w*|przelacz\w*|capture\w*|screenshot\w*|zrzut\w*|inject\w*|klik\w*|click\w*|type\w*|move\w*|przenies\w*)\b",
+        ],
+        "inputs": ["window-target", "input-event"], "outputs": ["gui-state", "screenshot"],
+    },
+    "env-map-generation": {
+        "label": "Environment mapping for LLM agents (services, commands, runtime policies)",
+        "stage": "generate",
+        "groups": [
+            r"\b(env\w*|environment\w*|srodowisk\w*)\b",
+            r"\b(map\w*|mapow\w*|generat\w*|tworz\w*)\b",
+            r"\b(llm|agent\w*|service\w*|uslug\w*)\b",
+        ],
+        "inputs": ["system-environment"], "outputs": ["environment-map"],
     },
 }
 
