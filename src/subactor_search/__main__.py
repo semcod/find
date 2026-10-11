@@ -61,7 +61,9 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                 if url.path == "/health":
                     result = status(db_path)
                 elif url.path == "/search":
-                    result = ask(db_path, get("q"), get("mode", "auto"))
+                    limit_val = get("limit")
+                    limit = int(limit_val) if limit_val.isdigit() else None
+                    result = ask(db_path, get("q"), get("mode", "auto"), limit=limit)
                     if fmt == "toon":
                         self.reply(200, format_ask_toon(result), content_type="text/plain; charset=utf-8")
                         return
@@ -245,6 +247,7 @@ def main(argv=None):
     search = commands.add_parser("ask", help="Query in DSL or Polish/English NL")
     search.add_argument("query")
     search.add_argument("--mode", choices=["auto", "dsl", "nl"], default="auto")
+    search.add_argument("--limit", type=int, default=None, help="Max results (1..50)")
     search.add_argument("--json", action="store_true")
     search.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
     intent_index = commands.add_parser("index-intents", help="Refresh bounded capability projections")
@@ -316,7 +319,7 @@ def main(argv=None):
             result = index_fleet(args.db, args.root, args.org, args.max_files, args.max_bytes,
                                  args.workers, progress)
         elif args.command == "ask":
-            result = ask(args.db, args.query, args.mode)
+            result = ask(args.db, args.query, args.mode, limit=args.limit)
             if args.toon:
                 print(format_ask_toon(result))
                 return 0
