@@ -448,9 +448,13 @@ def benchmark_intent_retrieval(
     }
 
 
-def search_intents(db_path, text, mode='auto', io=None, rerank=None, rerank_fn=None):
+def search_intents(db_path, text, mode='auto', io=None, rerank=None, rerank_fn=None, limit=None):
     start = time.perf_counter()
     query = compile_intent(text, mode)
+    if limit is not None:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 50):
+            raise ValueError("limit musi być w zakresie 1..50.")
+        query.limit = limit
     if io in ('declared', 'inferred'):
         query.io = io
     is_rerank = query.rerank if rerank is None else bool(rerank)
