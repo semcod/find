@@ -137,6 +137,8 @@ EXCLUDE_DIRS = frozenset({
 def _collect_py_files(repo_root: Path, max_files: int = 64) -> list[Path]:
     """Fast, safe collection of Python source files skipping non-product directories."""
     import os
+    if repo_root.is_file() and repo_root.suffix == ".py":
+        return [repo_root]
     py_files = []
     # If src/ exists, search under src/ first
     search_root = repo_root / "src" if (repo_root / "src").is_dir() else repo_root
@@ -148,6 +150,28 @@ def _collect_py_files(repo_root: Path, max_files: int = 64) -> list[Path]:
                 if len(py_files) >= max_files:
                     return py_files
     return py_files
+
+
+def format_code_intents_toon(result: dict[str, Any]) -> str:
+    """Format extracted code intents as compact Token-Oriented Object Notation (TOON)."""
+    lines = [
+        "# toon: subactor.search/code-intents/v1",
+        f"path: {result.get('path', '')}",
+        f"modules_count: {result.get('modules_count', 0)}",
+        f"records_count: {result.get('records_count', 0)}",
+        "R[",
+    ]
+    for r in result.get("records", []):
+        target = r.get("target", {})
+        sym = target.get("symbol", "")
+        fpath = target.get("reported_file", "").split("/")[-1]
+        caps = ",".join(r.get("capabilities", []))
+        eff = ",".join(r.get("effects", []))
+        stage = r.get("stage", "")
+        desc = r.get("description", "").replace("\n", " ").strip()[:60]
+        lines.append(f"  sym: {sym} | stage: {stage} | caps: [{caps}] | eff: [{eff}] | file: {fpath} | desc: {desc}")
+    lines.append("]")
+    return "\n".join(lines)
 
 
 def extract_project_code_intents(repo_root: Path, max_modules: int = 32, max_functions: int = 128) -> dict[str, Any] | None:
