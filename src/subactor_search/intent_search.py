@@ -9,9 +9,114 @@ from .query import fold
 from .storage import connect
 
 
-def search_intents(db_path, text, mode='auto'):
+def explain_intent_match(record: dict, query, terms: tuple | list | set = (), words: set | None = None) -> dict:
+    matched_caps = [c for c in query.capabilities if c in record.get("capabilities", [])] if query.capabilities else record.get("capabilities", [])
+    
+    declared_inputs = record.get("inputs", [])
+    inferred_inputs = record.get("inferred_inputs", [])
+    if query.input:
+        if any(fnmatch(inp, query.input) or fnmatch(query.input, inp) for inp in declared_inputs):
+            input_mode = "declared"
+            matched_inputs = [inp for inp in declared_inputs if fnmatch(inp, query.input) or fnmatch(query.input, inp)]
+        elif any(fnmatch(inp, query.input) or fnmatch(query.input, inp) for inp in inferred_inputs):
+            input_mode = "inferred"
+            matched_inputs = [inp for inp in inferred_inputs if fnmatch(inp, query.input) or fnmatch(query.input, inp)]
+        else:
+            input_mode = "unmatched"
+            matched_inputs = []
+    else:
+        input_mode = None
+        matched_inputs = []
+
+    declared_outputs = record.get("outputs", [])
+    inferred_outputs = record.get("inferred_outputs", [])
+    if query.output:
+        if any(fnmatch(out, query.output) or fnmatch(query.output, out) for out in declared_outputs):
+            output_mode = "declared"
+            matched_outputs = [out for out in declared_outputs if fnmatch(out, query.output) or fnmatch(query.output, out)]
+        elif any(fnmatch(out, query.output) or fnmatch(query.output, out) for out in inferred_outputs):
+            output_mode = "inferred"
+            matched_outputs = [out for out in inferred_outputs if fnmatch(out, query.output) or fnmatch(query.output, out)]
+        else:
+            output_mode = "unmatched"
+            matched_outputs = []
+    else:
+        output_mode = None
+        matched_outputs = []
+
+    declared_effects = record.get("effects", [])
+    if query.effect:
+        matched_effects = [eff for eff in declared_effects if fnmatch(eff, query.effect) or fnmatch(query.effect, eff)]
+    else:
+        matched_effects = []
+
+    if query.input or query.output:
+        is_strictly_declared = (not query.input or input_mode == "declared") and (not query.output or output_mode == "declared")
+        is_inferred = (input_mode == "inferred") or (output_mode == "inferred")
+    else:
+        is_strictly_declared = bool(declared_inputs or declared_outputs or record.get("status") == "declared")
+        is_inferred = bool(inferred_inputs or inferred_outputs) and not is_strictly_declared
+
+    matched_terms = [t for t in terms if words and t in words] if terms else []
+
+    parts = []
+    if matched_caps:
+        parts.append(f"capabilities [{', '.join(matched_caps)}]")
+    if query.input:
+        parts.append(f"input '{query.input}' ({input_mode}: {', '.join(matched_inputs) if matched_inputs else query.input})")
+    if query.output:
+        parts.append(f"output '{query.output}' ({output_mode}: {', '.join(matched_outputs) if matched_outputs else query.output})")
+    if query.effect:
+        parts.append(f"effect '{query.effect}'")
+    if matched_terms:
+        parts.append(f"terms [{', '.join(matched_terms)}]")
+    if query.domain:
+        parts.append(f"domain '{record.get('domain')}'")
+    if query.stage:
+        parts.append(f"stage '{record.get('stage')}'")
+
+    summary = f"Matched {', '.join(parts)}" if parts else "Matched default query criteria"
+
+    return {
+        "summary": summary,
+        "matched_capabilities": matched_caps,
+        "io": {
+            "input": {
+                "query": query.input or None,
+                "mode": input_mode,
+                "matched": matched_inputs,
+                "declared": declared_inputs,
+                "inferred": inferred_inputs,
+            },
+            "output": {
+                "query": query.output or None,
+                "mode": output_mode,
+                "matched": matched_outputs,
+                "declared": declared_outputs,
+                "inferred": inferred_outputs,
+            },
+            "effect": {
+                "query": query.effect or None,
+                "matched": matched_effects,
+                "declared": declared_effects,
+            },
+            "is_strictly_declared": is_strictly_declared,
+            "is_inferred": is_inferred,
+        },
+        "lexical_terms": matched_terms,
+        "domain": record.get("domain") if query.domain else None,
+        "stage": record.get("stage") if query.stage else None,
+        "source_hash": record.get("evidence", {}).get("sha256"),
+        "schema_sha256": record.get("schema_sha256"),
+        "contract_status": record.get("status", "declared"),
+    }
+
+
+def search_intents(db_path, text, mode='auto', io=None):
     start = time.perf_counter()
     query = compile_intent(text, mode)
+    if io in ('declared', 'inferred'):
+        query.io = io
     db = connect(db_path)
     try:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='intent_terms'").fetchone():
@@ -84,8 +189,9 @@ def search_intents(db_path, text, mode='auto'):
             if value:
                 # I/O types projected from the vocabulary stay explicitly marked as inferred.
                 paths = [field] if field == 'effects' or query.io == 'declared' else [field, 'inferred_' + field]
+                comparator = 'GLOB' if ('*' in value or '?' in value) else '='
                 sql += ' AND (' + ' OR '.join(
-                    f"EXISTS(SELECT 1 FROM json_each(c.body,'$.{path}') WHERE value=?)" for path in paths) + ')'
+                    f"EXISTS(SELECT 1 FROM json_each(c.body,'$.{path}') WHERE value {comparator} ?)" for path in paths) + ')'
                 params.extend([value] * len(paths))
         sql += ' ORDER BY c.priority DESC,p.id,c.id'
         results, seen = [], set()
@@ -101,8 +207,10 @@ def search_intents(db_path, text, mode='auto'):
             for event in json.loads(row['quality']):
                 if event['repository'] == row['id']:
                     quality.append({**event, 'head_matches': bool(row['head'] and event.get('head_sha') == row['head'])})
+            words = set(lexical_terms(record.get('description', '') + ' ' + record.get('operation_uri', '')))
+            explanation = explain_intent_match(record, query, terms, words)
             results.append({'project': row['id'], 'head': row['head'], 'indexed_at': row['indexed_at'],
-                            'match': record, 'profile': json.loads(row['profile']),
+                            'match': record, 'match_explanation': explanation, 'profile': json.loads(row['profile']),
                             'coverage': json.loads(row['coverage']), 'quality': quality})
             if len(results) >= query.limit:
                 break
@@ -113,9 +221,24 @@ def search_intents(db_path, text, mode='auto'):
             else (
                 ('capability_and_lexical_tokens' if query.capabilities else 'lexical_tokens')
                 if terms
-                else ('capability_conjunction' if query.capabilities else ('stage_filter' if query.stage else 'domain_filter'))
+                else ('capability_conjunction' if query.capabilities else ('stage_filter' if query.stage else ('domain_filter' if query.domain else 'io_filter')))
             )
         )
+        declared_hits = sum(1 for r in results if r["match_explanation"]["io"]["is_strictly_declared"])
+        inferred_hits = sum(1 for r in results if r["match_explanation"]["io"]["is_inferred"])
+        head_matched_hits = sum(1 for r in results if any(q.get("head_matches") for q in r.get("quality", [])))
+        staleness_detected = any(r.get("head") and not any(q.get("head_matches") for q in r.get("quality", [])) for r in results)
+
+        query_coverage = {
+            "total_hits": len(results),
+            "declared_io_hits": declared_hits,
+            "inferred_io_hits": inferred_hits,
+            "head_matched_hits": head_matched_hits,
+            "staleness_detected": staleness_detected,
+            "runtime_verified": False,
+            "io_filter": query.io,
+        }
+
         ret = {
             'schema': 'subactor.search/intent-result/v1',
             'status': 'ok' if (results or (toolchain_result and toolchain_result.get("count", 0) > 0)) else 'no_evidence',
@@ -123,7 +246,9 @@ def search_intents(db_path, text, mode='auto'):
                 'basis': basis,
                 'terms': list(terms),
                 'semantic_equivalence_verified': False,
+                'io_filter': query.io,
             },
+            'query_coverage': query_coverage,
             'dsl': query.dsl(),
             'uri': query.uri(),
             'query': query.to_dict(),
@@ -156,6 +281,9 @@ def format_toon(result: dict) -> str:
     lines = [f"# toon: subactor.search/intent-result/v1 | status: {status} | count: {len(results)}"]
     if result.get("dsl"):
         lines.append(f"Q: {result['dsl']}")
+    cov = result.get("query_coverage")
+    if cov:
+        lines.append(f"COV: declared={cov.get('declared_io_hits')}/{cov.get('total_hits')} inferred={cov.get('inferred_io_hits')} stale={str(cov.get('staleness_detected', False)).lower()}")
     if result.get("toolchain"):
         tc = result["toolchain"]
         lines.append(f"TC: {tc.get('input')} -> {tc.get('output')} (count: {tc.get('count', 0)})")
@@ -166,6 +294,8 @@ def format_toon(result: dict) -> str:
     for hit in results:
         m = hit.get("match", {})
         ev = m.get("evidence", {})
+        expl = hit.get("match_explanation", {})
+        io_expl = expl.get("io", {})
         caps = ",".join(m.get("capabilities", [])) or "-"
         lines.append(f"  - P: {hit.get('project', '')}")
         lines.append(f"    C: {caps}")
@@ -173,6 +303,12 @@ def format_toon(result: dict) -> str:
             lines.append(f"    S: {m['stage']}")
         if m.get("domain"):
             lines.append(f"    O: {m['domain']}")
+        in_mode = io_expl.get("input", {}).get("mode")
+        out_mode = io_expl.get("output", {}).get("mode")
+        if in_mode or out_mode:
+            lines.append(f"    IO: in={in_mode or 'any'} out={out_mode or 'any'}")
+        if expl.get("summary"):
+            lines.append(f"    M: {expl['summary']}")
         desc = m.get("description", "").replace("\n", " ").strip()
         lines.append(f"    D: {desc}")
         lines.append(f"    E: {ev.get('path', '')}#L{ev.get('line_start', 1)} | sha256:{ev.get('sha256', '')[:16]}...")
