@@ -50,6 +50,12 @@ TOOLS: tuple[dict[str, Any], ...] = (
                     "maxLength": 2000,
                 },
                 "mode": {"type": "string", "enum": ["auto", "dsl", "nl"]},
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum number of projects to return (1..50).",
+                    "minimum": 1,
+                    "maximum": 50,
+                },
                 "format": {"type": "string", "enum": ["json", "toon"]},
             },
             "required": ["query"],
@@ -96,6 +102,12 @@ TOOLS += (
                 "rerank": {
                     "type": "boolean",
                     "description": "Enable bounded LLM reranking for candidate ordering.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum number of capability matches to return (1..50).",
+                    "minimum": 1,
+                    "maximum": 50,
                 },
                 "format": {"type": "string", "enum": ["json", "toon"]},
             },
@@ -224,7 +236,7 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
         raise LookupError("tool_not_found")
 
     if name in {"search_projects", "search_intents"}:
-        allowed = frozenset({"query", "mode", "format", "io", "rerank"}) if name == "search_intents" else frozenset({"query", "mode", "format"})
+        allowed = frozenset({"query", "mode", "format", "io", "rerank", "limit"}) if name == "search_intents" else frozenset({"query", "mode", "format", "limit"})
         args = _arguments(arguments, allowed)
         query = args.get("query")
         if not isinstance(query, str) or not query.strip() or len(query) > 2000:
@@ -235,6 +247,10 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
         fmt = args.get("format", "json")
         if fmt not in {"json", "toon"}:
             raise ValueError("format_must_be_json_or_toon")
+        limit_param = args.get("limit")
+        if limit_param is not None:
+            if isinstance(limit_param, bool) or not isinstance(limit_param, int) or not 1 <= limit_param <= 50:
+                raise ValueError("limit_must_be_1_to_50")
         if name == "search_intents":
             io_param = args.get("io")
             if io_param is not None and io_param not in {"declared", "inferred"}:
@@ -242,8 +258,8 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             rerank_param = args.get("rerank")
             if rerank_param is not None and not isinstance(rerank_param, bool):
                 raise ValueError("rerank_must_be_boolean")
-            return search_intents(db_path, query, mode, io=io_param, rerank=rerank_param)
-        return ask(db_path, query, mode)
+            return search_intents(db_path, query, mode, io=io_param, rerank=rerank_param, limit=limit_param)
+        return ask(db_path, query, mode, limit=limit_param)
 
     if name == "list_projects":
         args = _arguments(arguments, frozenset({"pattern", "limit"}))

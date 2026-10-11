@@ -73,7 +73,9 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                         raise ValueError("Wymagany parametr: query lub q")
                     rerank_val = get("rerank")
                     rerank = rerank_val.lower() in {"true", "1", "llm", "yes"} if rerank_val else None
-                    result = search_intents(db_path, q, get("mode", "auto"), io=get("io"), rerank=rerank)
+                    limit_val = get("limit")
+                    limit = int(limit_val) if limit_val.isdigit() else None
+                    result = search_intents(db_path, q, get("mode", "auto"), io=get("io"), rerank=rerank, limit=limit)
                     if fmt == "toon":
                         self.reply(200, format_intent_toon(result), content_type="text/plain; charset=utf-8")
                         return
@@ -259,6 +261,7 @@ def main(argv=None):
     intent.add_argument("--mode", choices=["auto", "dsl", "nl"], default="auto")
     intent.add_argument("--io", choices=["declared", "inferred"], help="Filter by declared-only or allow inferred I/O")
     intent.add_argument("--rerank", action="store_true", help="Enable bounded LLM reranking for candidate ordering")
+    intent.add_argument("--limit", type=int, default=None, help="Max results (1..50)")
     intent.add_argument("--json", action="store_true")
     intent.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
     commands.add_parser("intent-schema", help="Show supported concepts, filters and interpretation limits")
@@ -336,7 +339,7 @@ def main(argv=None):
         elif args.command == "intent-schema":
             result = intent_schema()
         elif args.command == "intent":
-            result = search_intents(args.db, args.query, args.mode, io=args.io, rerank=args.rerank)
+            result = search_intents(args.db, args.query, args.mode, io=args.io, rerank=args.rerank, limit=args.limit)
             if args.toon:
                 print(format_intent_toon(result))
                 return 0

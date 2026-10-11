@@ -130,3 +130,58 @@ class SearchImprovementTests(unittest.TestCase):
         target = records[0]["target"]
         self.assertEqual(target["symbol"], "drive_shell_llm_once")
         self.assertIn("terminal-control", records[0]["capabilities"])
+
+    def test_intent_search_limit_parameter(self):
+        import json
+        import threading
+        import urllib.request
+        from io import StringIO
+        from contextlib import redirect_stdout
+        from subactor_search.intent_index import index_intents
+        from subactor_search.intent_search import search_intents
+        from subactor_search.__main__ import main, make_server
+
+        repo3 = self.root / "wellmanifest" / "manifest-tools"
+        repo3.mkdir(parents=True)
+        (repo3 / "README.md").write_text("# Manifest Tools\nTools for manifest operations.\n")
+        (repo3 / "dsl-manifest.json").write_text(json.dumps({
+            "schema": "wellmanifest.dsl/manifest/v1",
+            "id": "manifest-tools",
+            "purpose": "Compile natural language into executable DSL processes",
+            "domain": "tools",
+            "semantics": {"effectModel": "pure"},
+        }))
+        index_intents(self.db, self.root)
+
+        res_all = search_intents(self.db, "capability:nl-to-dsl")
+        self.assertTrue(len(res_all["results"]) >= 1)
+
+        res_limited = search_intents(self.db, "capability:nl-to-dsl", limit=1)
+        self.assertEqual(len(res_limited["results"]), 1)
+        self.assertEqual(res_limited["query"]["limit"], 1)
+
+        with self.assertRaises(ValueError):
+            search_intents(self.db, "capability:nl-to-dsl", limit=0)
+        with self.assertRaises(ValueError):
+            search_intents(self.db, "capability:nl-to-dsl", limit=51)
+        with self.assertRaises(ValueError):
+            search_intents(self.db, "capability:nl-to-dsl", limit="invalid")
+
+        out = StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(["--db", str(self.db), "intent", "capability:nl-to-dsl", "--limit", "1", "--json"]), 0)
+        cli_res = json.loads(out.getvalue())
+        self.assertEqual(len(cli_res["results"]), 1)
+
+        server = make_server(self.db, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/intent?q=capability:nl-to-dsl&limit=1"
+            with urllib.request.urlopen(url) as response:
+                self.assertEqual(response.status, 200)
+                body = json.loads(response.read().decode("utf-8"))
+                self.assertEqual(len(body["results"]), 1)
+        finally:
+            server.shutdown()
+            server.server_close()

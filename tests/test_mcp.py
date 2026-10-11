@@ -23,7 +23,7 @@ class McpServerTests(unittest.TestCase):
             json.dumps({
                 "schema": "wellmanifest.dsl/manifest/v1",
                 "id": "widget",
-                "purpose": "A project for MCP search",
+                "purpose": "Compile natural language into executable DSL processes for MCP search",
                 "domain": "widget-tools",
                 "semantics": {"effectModel": "pure"},
             }),
@@ -150,6 +150,47 @@ class McpServerTests(unittest.TestCase):
 
         res_toon = responses[1]["result"]["content"][0]["text"]
         self.assertIn("GAP_DIAGNOSIS:", res_toon)
+
+    def test_search_intents_and_search_projects_with_limit(self):
+        responses = self.call(
+            {
+                "jsonrpc": "2.0",
+                "id": 20,
+                "method": "tools/call",
+                "params": {
+                    "name": "search_intents",
+                    "arguments": {"query": "capability:nl-to-dsl", "limit": 1},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {
+                    "name": "search_projects",
+                    "arguments": {"query": "project:*", "limit": 1},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 22,
+                "method": "tools/call",
+                "params": {
+                    "name": "search_intents",
+                    "arguments": {"query": "capability:nl-to-dsl", "limit": 0},
+                },
+            },
+        )
+        res_intent = responses[0]["result"]["structuredContent"]
+        self.assertEqual(len(res_intent["results"]), 1)
+        self.assertEqual(res_intent["query"]["limit"], 1)
+
+        res_projects = responses[1]["result"]["structuredContent"]
+        self.assertEqual(len(res_projects["evidence"]), 1)
+        self.assertEqual(res_projects["query"]["limit"], 1)
+
+        self.assertTrue(responses[2]["result"]["isError"])
+        self.assertEqual(responses[2]["result"]["structuredContent"]["error"], "invalid_tool_arguments")
 
 
 if __name__ == "__main__":
