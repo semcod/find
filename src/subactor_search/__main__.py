@@ -88,16 +88,22 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                     target_path = Path(p_str)
                     if not target_path.exists():
                         raise ValueError(f"Ścieżka nie istnieje: {p_str}")
-                    from .intent_code import extract_project_code_intents, format_code_intents_toon
+                    role_filter = get("role") or None
+                    stage_filter = get("stage") or None
+                    from .intent_code import extract_project_code_intents, format_code_intents_toon, filter_code_intents
                     from .intent_adapters import adapt
                     schema = extract_project_code_intents(target_path)
                     if not schema:
                         raise ValueError(f"Nie znaleziono modułów Pythona w {p_str}")
                     doc = {"path": "code2schema.json", "body": json.dumps(schema), "digest": "live"}
                     records, quality, gaps = adapt(doc)
+                    if role_filter or stage_filter:
+                        records = filter_code_intents(records, role=role_filter, stage=stage_filter)
                     result = {
                         "schema": "subactor.search/code-intents/v1",
                         "path": str(target_path),
+                        "role_filter": role_filter,
+                        "stage_filter": stage_filter,
                         "modules_count": len(schema.get("modules", [])),
                         "records_count": len(records),
                         "records": records,
@@ -337,6 +343,8 @@ def main(argv=None):
     serve = commands.add_parser("serve")
     extract_cmd = commands.add_parser("extract-intent", help="Extract code intents on the fly using autogrammar/code2schema or AST")
     extract_cmd.add_argument("path", type=Path, help="Path to repository or Python source tree")
+    extract_cmd.add_argument("--role", choices=["command", "query", "orchestrator"], help="Filter by CQRS role")
+    extract_cmd.add_argument("--stage", choices=["extract", "validate", "generate", "execute"], help="Filter by pipeline stage")
     extract_cmd.add_argument("--json", action="store_true")
     extract_cmd.add_argument("--toon", action="store_true")
     commands.add_parser("mcp", help="Run the read-only MCP stdio server")
@@ -496,7 +504,7 @@ def main(argv=None):
                 print(format_outdated_console(result, summary_only=args.summary))
                 return 0
         elif args.command == "extract-intent":
-            from .intent_code import extract_project_code_intents, format_code_intents_toon
+            from .intent_code import extract_project_code_intents, format_code_intents_toon, filter_code_intents
             from .intent_adapters import adapt
             schema = extract_project_code_intents(args.path)
             if not schema:
@@ -504,9 +512,15 @@ def main(argv=None):
                 return 1
             doc = {"path": "code2schema.json", "body": json.dumps(schema), "digest": "live"}
             records, quality, gaps = adapt(doc)
+            role_filter = getattr(args, "role", None)
+            stage_filter = getattr(args, "stage", None)
+            if role_filter or stage_filter:
+                records = filter_code_intents(records, role=role_filter, stage=stage_filter)
             result = {
                 "schema": "subactor.search/code-intents/v1",
                 "path": str(args.path),
+                "role_filter": role_filter,
+                "stage_filter": stage_filter,
                 "modules_count": len(schema.get("modules", [])),
                 "records_count": len(records),
                 "records": records,

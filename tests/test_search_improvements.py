@@ -242,3 +242,143 @@ class SearchImprovementTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_code_intent_filtering_and_ast_fallback(self):
+        import json
+        import threading
+        import urllib.request
+        from io import StringIO
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from subactor_search.intent_code import (
+            extract_project_code_intents,
+            filter_code_intents,
+            format_code_intents_toon,
+            _classify_cqrs_role,
+            _detect_side_effects,
+            _ast_extract_module,
+        )
+        from subactor_search.intent_adapters import adapt
+        from subactor_search.__main__ import main, make_server
+
+        # 1. Test AST helper unit functions directly
+        self.assertEqual(_classify_cqrs_role("get_item", "Returns item", ["fetch"]), "query")
+        self.assertEqual(_classify_cqrs_role("is_ready", None, []), "query")
+        self.assertEqual(_classify_cqrs_role("save_profile", "Persist changes", ["write"]), "command")
+        self.assertEqual(_classify_cqrs_role("delete_record", None, []), "command")
+        self.assertEqual(_classify_cqrs_role("run_orchestration", "Coordinate tasks", ["call", "run", "wait"]), "orchestrator")
+        self.assertEqual(_classify_cqrs_role("get_and_run", None, ["Popen"]), "orchestrator")
+        self.assertEqual(_classify_cqrs_role("misc_action", "returns value", []), "query")
+        self.assertEqual(_classify_cqrs_role("custom_func", "no info", ["a", "b", "c", "d", "e"]), "orchestrator")
+        self.assertEqual(_classify_cqrs_role("unknown_func", "no hints", []), "unknown")
+
+        self.assertIn("filesystem", _detect_side_effects(["open", "write"]))
+        self.assertIn("network", _detect_side_effects(["requests", "http_get"]))
+        self.assertIn("system", _detect_side_effects(["subprocess", "Popen"]))
+        self.assertIn("database", _detect_side_effects(["execute", "commit"]))
+
+        # 2. Test multi-function file under AST fallback (mock code2schema -> None)
+        pkg = self.root / "semcod" / "ast_test" / "src" / "ast_test"
+        pkg.mkdir(parents=True, exist_ok=True)
+        py_file = pkg / "operations.py"
+        py_file.write_text(
+            'def get_agent_status(name: str) -> dict:\n'
+            '    """Returns agent health status."""\n'
+            '    return {"name": name, "ok": True}\n\n'
+            'def save_agent_state(name: str, state: dict) -> None:\n'
+            '    """Persist and update agent state to storage."""\n'
+            '    open("/tmp/state.txt", "w").write(str(state))\n\n'
+            'async def run_pipeline_orchestration(plan: dict) -> None:\n'
+            '    """Orchestrates pipeline execution across subactors."""\n'
+            '    subprocess.call(["echo", "start"])\n',
+            encoding="utf-8",
+        )
+
+        with patch("subactor_search.intent_code._try_import_code2schema", return_value=None):
+            schema = extract_project_code_intents(py_file)
+            self.assertIsNotNone(schema)
+            self.assertEqual(schema["system"]["type"], "code2schema")
+            self.assertEqual(len(schema["modules"]), 1)
+            funcs = schema["modules"][0]["functions"]
+            self.assertEqual(len(funcs), 3)
+
+            doc = {"path": "code2schema.json", "body": json.dumps(schema), "digest": "live"}
+            records, _, _ = adapt(doc)
+            self.assertEqual(len(records), 3)
+
+            # Filtering by role
+            queries = filter_code_intents(records, role="query")
+            self.assertEqual(len(queries), 1)
+            self.assertEqual(queries[0]["target"]["symbol"], "get_agent_status")
+
+            commands = filter_code_intents(records, role="command")
+            self.assertEqual(len(commands), 1)
+            self.assertEqual(commands[0]["target"]["symbol"], "save_agent_state")
+
+            orchestrators = filter_code_intents(records, role="orchestrator")
+            self.assertEqual(len(orchestrators), 1)
+            self.assertEqual(orchestrators[0]["target"]["symbol"], "run_pipeline_orchestration")
+
+            # Filtering by stage
+            exec_stage = filter_code_intents(records, stage="execute")
+            self.assertEqual(len(exec_stage), 1)
+            self.assertEqual(exec_stage[0]["target"]["symbol"], "save_agent_state")
+
+            # TOON formatting with filters
+            filtered_result = {
+                "schema": "subactor.search/code-intents/v1",
+                "path": str(py_file),
+                "role_filter": "query",
+                "stage_filter": "extract",
+                "modules_count": 1,
+                "records_count": len(queries),
+                "records": queries,
+            }
+            toon_text = format_code_intents_toon(filtered_result)
+            self.assertIn("role_filter: query", toon_text)
+            self.assertIn("stage_filter: extract", toon_text)
+            self.assertIn("records_count: 1", toon_text)
+            self.assertIn("get_agent_status", toon_text)
+            self.assertNotIn("save_agent_state", toon_text)
+
+        # 3. Test non-existent path and empty directory
+        self.assertIsNone(extract_project_code_intents(self.root / "does_not_exist_xyz"))
+        empty_dir = self.root / "empty_dir_xyz"
+        empty_dir.mkdir(exist_ok=True)
+        self.assertIsNone(extract_project_code_intents(empty_dir))
+
+        # 4. Test code2schema exception triggers AST fallback
+        class FailingC2S:
+            def extract_module(self, path):
+                raise RuntimeError("code2schema extraction simulated failure")
+        with patch("subactor_search.intent_code._try_import_code2schema", return_value=FailingC2S()):
+            fallback_schema = extract_project_code_intents(py_file)
+            self.assertIsNotNone(fallback_schema)
+            self.assertEqual(len(fallback_schema["modules"]), 1)
+
+        # 5. CLI filtering test
+        out_cli = StringIO()
+        with redirect_stdout(out_cli):
+            code = main(["extract-intent", str(py_file), "--role", "command", "--toon"])
+            self.assertEqual(code, 0)
+        cli_val = out_cli.getvalue()
+        self.assertIn("role_filter: command", cli_val)
+        self.assertIn("save_agent_state", cli_val)
+        self.assertNotIn("get_agent_status", cli_val)
+
+        # 6. HTTP server filtering test
+        server = make_server(self.db, port=0)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/intent/extract?path={py_file}&role=query&format=toon"
+            with urllib.request.urlopen(url) as resp:
+                self.assertEqual(resp.status, 200)
+                body = resp.read().decode("utf-8")
+                self.assertIn("role_filter: query", body)
+                self.assertIn("get_agent_status", body)
+                self.assertNotIn("save_agent_state", body)
+        finally:
+            server.shutdown()
+            server.server_close()
+

@@ -152,16 +152,46 @@ def _collect_py_files(repo_root: Path, max_files: int = 64) -> list[Path]:
     return py_files
 
 
+def filter_code_intents(
+    records: list[dict[str, Any]],
+    role: str | None = None,
+    stage: str | None = None,
+) -> list[dict[str, Any]]:
+    """Filter extracted code intent records by CQRS role and/or pipeline stage."""
+    filtered = records
+    if role:
+        role_lower = role.strip().lower()
+        role_tag = f"cqrs.{role_lower}"
+        filtered = [
+            r for r in filtered
+            if role_tag in r.get("capabilities", []) or role_lower in r.get("capabilities", [])
+        ]
+    if stage:
+        stage_lower = stage.strip().lower()
+        filtered = [
+            r for r in filtered
+            if r.get("stage", "").lower() == stage_lower
+        ]
+    return filtered
+
+
 def format_code_intents_toon(result: dict[str, Any]) -> str:
     """Format extracted code intents as compact Token-Oriented Object Notation (TOON)."""
+    records = result.get("records", [])
     lines = [
         "# toon: subactor.search/code-intents/v1",
         f"path: {result.get('path', '')}",
-        f"modules_count: {result.get('modules_count', 0)}",
-        f"records_count: {result.get('records_count', 0)}",
-        "R[",
     ]
-    for r in result.get("records", []):
+    if result.get("role_filter"):
+        lines.append(f"role_filter: {result['role_filter']}")
+    if result.get("stage_filter"):
+        lines.append(f"stage_filter: {result['stage_filter']}")
+    lines.extend([
+        f"modules_count: {result.get('modules_count', 0)}",
+        f"records_count: {len(records)}",
+        "R[",
+    ])
+    for r in records:
         target = r.get("target", {})
         sym = target.get("symbol", "")
         fpath = target.get("reported_file", "").split("/")[-1]

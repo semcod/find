@@ -228,6 +228,33 @@ class McpServerTests(unittest.TestCase):
                     "arguments": {"path": "/nonexistent/path/that/does/not/exist"},
                 },
             },
+            {
+                "jsonrpc": "2.0",
+                "id": 33,
+                "method": "tools/call",
+                "params": {
+                    "name": "extract_code_intents",
+                    "arguments": {"path": str(py_file), "role": "query"},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 34,
+                "method": "tools/call",
+                "params": {
+                    "name": "extract_code_intents",
+                    "arguments": {"path": str(py_file), "role": "command"},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 35,
+                "method": "tools/call",
+                "params": {
+                    "name": "extract_code_intents",
+                    "arguments": {"path": str(py_file), "role": "invalid_role"},
+                },
+            },
         )
         res_json = responses[0]["result"]["structuredContent"]
         self.assertEqual(res_json["schema"], "subactor.search/code-intents/v1")
@@ -240,6 +267,20 @@ class McpServerTests(unittest.TestCase):
 
         self.assertTrue(responses[2]["result"]["isError"])
         self.assertEqual(responses[2]["result"]["structuredContent"]["error"], "invalid_tool_arguments")
+
+        # Response 33: role="query" matches run_widget_pipeline
+        res_match = responses[3]["result"]["structuredContent"]
+        self.assertEqual(res_match["records_count"], 1)
+        self.assertEqual(res_match["role_filter"], "query")
+
+        # Response 34: role="command" produces 0 records
+        res_nomatch = responses[4]["result"]["structuredContent"]
+        self.assertEqual(res_nomatch["records_count"], 0)
+        self.assertEqual(res_nomatch["role_filter"], "command")
+
+        # Response 35: invalid role returns error
+        self.assertTrue(responses[5]["result"]["isError"])
+        self.assertEqual(responses[5]["result"]["structuredContent"]["error"], "invalid_tool_arguments")
 
 
 if __name__ == "__main__":
