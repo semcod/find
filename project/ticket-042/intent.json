@@ -12,7 +12,9 @@
     "project/ticket-042/**",
     "TODO.md",
     "project/TICKETS.md",
-    "src/**",
+    "src/subactor_search/__main__.py",
+    "src/subactor_search/mcp_server.py",
+    "src/subactor_search/outdated.py",
     "tests/**"
   ],
   "forbiddenPaths": [

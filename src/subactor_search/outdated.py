@@ -48,10 +48,19 @@ class OutdatedMatch:
 
 
 def get_cache_file() -> Path:
-    base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    cache_dir = base / "subactor-search"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir / "dependency_versions_cache.json"
+    try:
+        base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+        cache_dir = base / "subactor-search"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        return cache_dir / "dependency_versions_cache.json"
+    except OSError:
+        import tempfile
+        fallback_dir = Path(tempfile.gettempdir()) / "subactor-search"
+        try:
+            fallback_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        return fallback_dir / "dependency_versions_cache.json"
 
 
 class VersionCache:
@@ -457,6 +466,8 @@ def scan_fleet_dependencies(
     """Scan fleet repositories and collect declared dependencies."""
     fleet_deps: dict[str, list[DeclaredDependency]] = {}
     root = Path(root).expanduser().resolve()
+    if not root.is_dir():
+        return {}
     target_owner = None
     if "/" in project_pattern and not any(ch in project_pattern.split("/")[0] for ch in ("*", "?", "[")):
         target_owner = project_pattern.split("/", 1)[0]

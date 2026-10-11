@@ -332,8 +332,11 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
     if name == "check_outdated_dependencies":
         from .outdated import scan_outdated_dependencies
         args = _arguments(arguments, frozenset({"project", "ecosystem", "type", "offline", "format"}))
+        root = Path.home() / "github"
+        if not root.is_dir():
+            root = db_path.parent
         return scan_outdated_dependencies(
-            root=Path.home() / "github",
+            root=root,
             project_pattern=args.get("project", "*"),
             ecosystem=args.get("ecosystem", "all"),
             bump_type_filter=args.get("type", "all"),
