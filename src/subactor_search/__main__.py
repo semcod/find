@@ -64,7 +64,9 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                     q = get("query") or get("q")
                     if not q:
                         raise ValueError("Wymagany parametr: query lub q")
-                    result = search_intents(db_path, q, get("mode", "auto"), io=get("io"))
+                    rerank_val = get("rerank")
+                    rerank = rerank_val.lower() in {"true", "1", "llm", "yes"} if rerank_val else None
+                    result = search_intents(db_path, q, get("mode", "auto"), io=get("io"), rerank=rerank)
                     if fmt == "toon":
                         self.reply(200, format_intent_toon(result), content_type="text/plain; charset=utf-8")
                         return
@@ -237,6 +239,7 @@ def main(argv=None):
     intent.add_argument("query")
     intent.add_argument("--mode", choices=["auto", "dsl", "nl"], default="auto")
     intent.add_argument("--io", choices=["declared", "inferred"], help="Filter by declared-only or allow inferred I/O")
+    intent.add_argument("--rerank", action="store_true", help="Enable bounded LLM reranking for candidate ordering")
     intent.add_argument("--json", action="store_true")
     intent.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
     commands.add_parser("intent-schema", help="Show supported concepts, filters and interpretation limits")
@@ -300,7 +303,7 @@ def main(argv=None):
         elif args.command == "intent-schema":
             result = intent_schema()
         elif args.command == "intent":
-            result = search_intents(args.db, args.query, args.mode, io=args.io)
+            result = search_intents(args.db, args.query, args.mode, io=args.io, rerank=args.rerank)
             if args.toon:
                 print(format_intent_toon(result))
                 return 0
@@ -309,10 +312,20 @@ def main(argv=None):
                 cov = result.get("query_coverage", {})
                 if cov:
                     print(f'Pokrycie: {cov.get("total_hits")} wyników (deklarowane: {cov.get("declared_io_hits")}, inferowane: {cov.get("inferred_io_hits")})')
+                rerank_meta = result.get("retrieval", {}).get("rerank")
+                if rerank_meta and rerank_meta.get("enabled"):
+                    print(f'Reranking: status={rerank_meta.get("status")}, model={rerank_meta.get("model")}, cached={rerank_meta.get("cached")}')
                 for hit in result["results"]:
                     ev = hit["match"]["evidence"]
                     expl = hit.get("match_explanation", {})
                     print(f'{hit["project"]}: {hit["match"]["description"]}')
+                    if hit.get("rerank_score") is not None:
+                        src_str = f" (źródła: {', '.join(hit.get('candidate_sources', []))})" if hit.get("candidate_sources") else ""
+                        reason_str = f" - {hit.get('rerank_reason')}" if hit.get("rerank_reason") else ""
+                        print(f'  Ranking LLM: {hit["rerank_score"]:.3f}{src_str}{reason_str}')
+                    elif hit.get("hybrid_score") is not None:
+                        src_str = f" (źródła: {', '.join(hit.get('candidate_sources', []))})" if hit.get("candidate_sources") else ""
+                        print(f'  Wynik hybrydowy: {hit["hybrid_score"]:.3f}{src_str}')
                     if expl.get("summary"):
                         print(f'  Dopasowanie: {expl["summary"]}')
                     print(f'  {ev["uri"]} sha256:{ev["sha256"]}')

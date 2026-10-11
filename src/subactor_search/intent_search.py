@@ -1,15 +1,18 @@
 """Typed retrieval over evidence records, independent of the full-text index."""
 from fnmatch import fnmatch
+import hashlib
 import json
 import time
 from pathlib import Path
+from typing import Any
 
 from .intent_query import compile_intent, lexical_terms
 from .query import fold
 from .storage import connect
 
 
-def explain_intent_match(record: dict, query, terms: tuple | list | set = (), words: set | None = None) -> dict:
+def explain_intent_match(record: dict, query, terms: tuple | list | set = (), words: set | None = None,
+                         candidate_sources: list | None = None, hybrid_score: float | None = None) -> dict:
     matched_caps = [c for c in query.capabilities if c in record.get("capabilities", [])] if query.capabilities else record.get("capabilities", [])
     
     declared_inputs = record.get("inputs", [])
@@ -108,20 +111,357 @@ def explain_intent_match(record: dict, query, terms: tuple | list | set = (), wo
         "stage": record.get("stage") if query.stage else None,
         "source_hash": record.get("evidence", {}).get("sha256"),
         "schema_sha256": record.get("schema_sha256"),
+        "candidate_sources": candidate_sources or [],
+        "hybrid_score": hybrid_score,
         "contract_status": record.get("status", "declared"),
     }
 
 
-def search_intents(db_path, text, mode='auto', io=None):
+def compute_hybrid_score(record: dict, query, terms: tuple | list | set = (), words: set | None = None) -> tuple[float, list[str]]:
+    """Compute deterministic composite hybrid score and candidate sources."""
+    sources = []
+
+    # 1. Capability scoring (weight 0.40)
+    matched_caps = [c for c in query.capabilities if c in record.get("capabilities", [])] if query.capabilities else record.get("capabilities", [])
+    if query.capabilities:
+        cap_ratio = len(matched_caps) / len(query.capabilities) if len(query.capabilities) > 0 else 0.0
+        if matched_caps:
+            sources.append("capability")
+    else:
+        cap_ratio = 1.0 if record.get("capabilities") else 0.5
+        if record.get("capabilities"):
+            sources.append("capability")
+
+    # 2. Lexical scoring (weight 0.35)
+    matched_terms = [t for t in terms if words and t in words] if terms else []
+    if terms:
+        lex_ratio = len(matched_terms) / len(terms) if len(terms) > 0 else 0.0
+        if matched_terms:
+            sources.append("lexical")
+    else:
+        lex_ratio = 1.0 if (record.get("description") or record.get("operation_uri")) else 0.5
+        if record.get("description") or record.get("operation_uri"):
+            sources.append("lexical")
+
+    # 3. Structural scoring (weight 0.25)
+    struct_score = 0.5
+    is_declared = (record.get("status") == "declared" or record.get("basis") == "declared")
+    has_schema = bool(record.get("schema_sha256"))
+    has_io = bool(record.get("inputs") or record.get("outputs"))
+
+    if is_declared:
+        struct_score += 0.25
+    if has_schema:
+        struct_score += 0.15
+    if has_io:
+        struct_score += 0.10
+    struct_score = min(1.0, struct_score)
+
+    if is_declared or has_schema or query.stage or query.domain or query.input or query.output:
+        sources.append("structural")
+
+    if not sources:
+        sources.append("structural")
+
+    composite = (0.40 * cap_ratio) + (0.35 * lex_ratio) + (0.25 * struct_score)
+    tie_breaker = min(0.01, float(record.get("priority", 0)) * 0.0001)
+    final_score = round(min(1.0, composite + tie_breaker), 4)
+
+    canonical_order = ["capability", "lexical", "structural"]
+    ordered_sources = [s for s in canonical_order if s in sources]
+    return final_score, ordered_sources
+
+
+RERANK_CACHE_MAX_ENTRIES = 512
+RERANK_CACHE: dict[str, list[dict]] = {}
+
+
+def clear_rerank_cache():
+    RERANK_CACHE.clear()
+
+
+def make_rerank_cache_key(query_str: str, candidate_payloads: list[dict], model: str) -> str:
+    key_data = {
+        "query": query_str,
+        "model": model,
+        "candidates": [
+            {
+                "id": c.get("id"),
+                "project": c.get("project"),
+                "operation_uri": c.get("operation_uri"),
+                "source_hash": c.get("source_hash"),
+            }
+            for c in candidate_payloads
+        ],
+    }
+    raw = json.dumps(key_data, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def validate_rerank_output(raw_output: Any, valid_ids: set[str]) -> list[dict]:
+    """Validate model output against bounded rerank schema."""
+    if isinstance(raw_output, str):
+        try:
+            parsed = json.loads(raw_output)
+        except Exception as exc:
+            raise ValueError(f"rerank_invalid_json: {exc}")
+    else:
+        parsed = raw_output
+
+    if isinstance(parsed, dict):
+        for key in ("rankings", "results", "candidates", "items"):
+            if key in parsed and isinstance(parsed[key], list):
+                items = parsed[key]
+                break
+        else:
+            raise ValueError("rerank_missing_list: output must contain a list of candidate rankings")
+    elif isinstance(parsed, list):
+        items = parsed
+    else:
+        raise ValueError(f"rerank_invalid_type: expected list or dict with list, got {type(parsed).__name__}")
+
+    validated = []
+    seen_ids = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("rerank_item_not_dict")
+        item_id = item.get("id") or item.get("project") or item.get("operation_uri")
+        if not item_id or not isinstance(item_id, str):
+            raise ValueError("rerank_item_missing_id")
+        if item_id not in valid_ids:
+            continue
+        if item_id in seen_ids:
+            continue
+        seen_ids.add(item_id)
+
+        score = item.get("score")
+        if score is None or isinstance(score, bool) or not isinstance(score, (int, float)):
+            raise ValueError(f"rerank_invalid_score_type: {score}")
+        score_val = float(score)
+        if not (0.0 <= score_val <= 1.0):
+            raise ValueError(f"rerank_score_out_of_bounds: {score_val} not in 0.0..1.0")
+
+        reason = item.get("reason", "")
+        if not isinstance(reason, str):
+            raise ValueError("rerank_reason_not_string")
+        if len(reason) > 300:
+            raise ValueError(f"rerank_reason_too_long: {len(reason)} > 300 chars")
+
+        validated.append({
+            "id": item_id,
+            "score": round(score_val, 4),
+            "reason": reason.strip(),
+        })
+
+    return validated
+
+
+def rerank_candidates(
+    query_str: str,
+    candidates: list[dict],
+    rerank_fn=None,
+    model: str = "local-rerank-v1",
+) -> tuple[list[dict], dict]:
+    """Rerank candidates using pluggable model with cache and offline fallback."""
+    if not candidates:
+        return candidates, {"enabled": True, "status": "executed", "model": model, "cached": False}
+
+    candidate_payloads = []
+    valid_ids = set()
+    for c in candidates:
+        proj = c.get("project", "")
+        uri = c["match"].get("operation_uri") or ""
+        cid = f"{proj}::{uri}" if uri else proj
+        c["_temp_rerank_id"] = cid
+        valid_ids.add(cid)
+        valid_ids.add(proj)
+        if uri:
+            valid_ids.add(uri)
+        candidate_payloads.append({
+            "id": cid,
+            "project": proj,
+            "operation_uri": uri or None,
+            "description": c["match"].get("description"),
+            "capabilities": c["match"].get("capabilities"),
+            "source_hash": c.get("match_explanation", {}).get("source_hash"),
+            "hybrid_score": c.get("hybrid_score"),
+        })
+
+    cache_key = make_rerank_cache_key(query_str, candidate_payloads, model)
+    if cache_key in RERANK_CACHE:
+        cached_rankings = RERANK_CACHE[cache_key]
+        ranking_map = {r["id"]: r for r in cached_rankings}
+        for c in candidates:
+            cid = c["_temp_rerank_id"]
+            proj = c.get("project", "")
+            uri = c["match"].get("operation_uri")
+            matched_r = ranking_map.get(cid) or ranking_map.get(proj) or (ranking_map.get(uri) if uri else None)
+            if matched_r:
+                c["rerank_score"] = matched_r["score"]
+                c["rerank_reason"] = matched_r["reason"]
+            else:
+                c["rerank_score"] = c.get("hybrid_score", 0.0)
+                c["rerank_reason"] = ""
+            c.pop("_temp_rerank_id", None)
+        candidates.sort(key=lambda x: (x.get("rerank_score", 0.0), x.get("hybrid_score", 0.0)), reverse=True)
+        return candidates, {"enabled": True, "status": "cached", "model": model, "cached": True}
+
+    if rerank_fn is None:
+        for c in candidates:
+            c["rerank_score"] = c.get("hybrid_score", 0.0)
+            c["rerank_reason"] = "offline fallback to deterministic hybrid score"
+            c.pop("_temp_rerank_id", None)
+        candidates.sort(key=lambda x: (x.get("hybrid_score", 0.0), x.get("_priority", 0)), reverse=True)
+        return candidates, {"enabled": True, "status": "fallback_offline", "model": model, "cached": False}
+
+    try:
+        raw_output = rerank_fn(query_str, candidate_payloads, model=model)
+        validated = validate_rerank_output(raw_output, valid_ids)
+    except Exception as exc:
+        for c in candidates:
+            c["rerank_score"] = c.get("hybrid_score", 0.0)
+            c["rerank_reason"] = f"fallback due to validation error: {str(exc)[:100]}"
+            c.pop("_temp_rerank_id", None)
+        candidates.sort(key=lambda x: (x.get("hybrid_score", 0.0), x.get("_priority", 0)), reverse=True)
+        return candidates, {"enabled": True, "status": "fallback_validation_error", "model": model, "cached": False, "error": str(exc)}
+
+    if len(RERANK_CACHE) >= RERANK_CACHE_MAX_ENTRIES:
+        oldest_key = next(iter(RERANK_CACHE))
+        RERANK_CACHE.pop(oldest_key, None)
+    RERANK_CACHE[cache_key] = validated
+
+    ranking_map = {r["id"]: r for r in validated}
+    for c in candidates:
+        cid = c["_temp_rerank_id"]
+        proj = c.get("project", "")
+        uri = c["match"].get("operation_uri")
+        matched_r = ranking_map.get(cid) or ranking_map.get(proj) or (ranking_map.get(uri) if uri else None)
+        if matched_r:
+            c["rerank_score"] = matched_r["score"]
+            c["rerank_reason"] = matched_r["reason"]
+        else:
+            c["rerank_score"] = c.get("hybrid_score", 0.0)
+            c["rerank_reason"] = ""
+        c.pop("_temp_rerank_id", None)
+
+    candidates.sort(key=lambda x: (x.get("rerank_score", 0.0), x.get("hybrid_score", 0.0)), reverse=True)
+    return candidates, {"enabled": True, "status": "executed", "model": model, "cached": False}
+
+
+def benchmark_intent_retrieval(
+    db_path,
+    scenarios: list[dict],
+    k: int = 5,
+    rerank: bool = False,
+    rerank_fn=None,
+    model: str = "local-rerank-v1",
+) -> dict:
+    """Benchmark retrieval ranking quality and latency across scenarios."""
+    if not scenarios:
+        raise ValueError("scenarios cannot be empty")
+    if k <= 0:
+        raise ValueError("k must be greater than 0")
+
+    precisions = []
+    recalls = []
+    reciprocal_ranks = []
+    latencies_ms = []
+    llm_calls = 0
+    cached_calls = 0
+    scenario_details = []
+
+    for sc in scenarios:
+        query_text = sc.get("query", "")
+        expected = set(sc.get("expected_projects") or sc.get("expected_ids") or sc.get("relevant") or [])
+
+        t0 = time.perf_counter()
+        res = search_intents(db_path, query_text, rerank=rerank, rerank_fn=rerank_fn)
+        elapsed = (time.perf_counter() - t0) * 1000.0
+        latencies_ms.append(elapsed)
+
+        rerank_meta = res.get("retrieval", {}).get("rerank")
+        if rerank_meta:
+            if rerank_meta.get("cached"):
+                cached_calls += 1
+            elif rerank_meta.get("status") == "executed":
+                llm_calls += 1
+
+        top_k_hits = res.get("results", [])[:k]
+
+        def matches_expected(hit):
+            p = hit.get("project", "")
+            uri = hit["match"].get("operation_uri", "")
+            return p in expected or uri in expected or (f"{p}::{uri}") in expected
+
+        hits_in_k = sum(1 for hit in top_k_hits if matches_expected(hit))
+        p_at_k = hits_in_k / k if k > 0 else 0.0
+        r_at_k = hits_in_k / len(expected) if expected else 1.0
+        precisions.append(p_at_k)
+        recalls.append(r_at_k)
+
+        rr = 0.0
+        for rank_idx, hit in enumerate(top_k_hits, 1):
+            if matches_expected(hit):
+                rr = 1.0 / rank_idx
+                break
+        reciprocal_ranks.append(rr)
+
+        scenario_details.append({
+            "query": query_text,
+            "expected_count": len(expected),
+            "hits_in_k": hits_in_k,
+            "precision_at_k": round(p_at_k, 4),
+            "recall_at_k": round(r_at_k, 4),
+            "reciprocal_rank": round(rr, 4),
+            "latency_ms": round(elapsed, 3),
+        })
+
+    latencies_sorted = sorted(latencies_ms)
+    p50_idx = int(0.50 * len(latencies_sorted))
+    p95_idx = min(len(latencies_sorted) - 1, int(0.95 * len(latencies_sorted)))
+    p50_latency = latencies_sorted[p50_idx]
+    p95_latency = latencies_sorted[p95_idx]
+
+    mean_precision = sum(precisions) / len(precisions) if precisions else 0.0
+    mean_recall = sum(recalls) / len(recalls) if recalls else 0.0
+    mrr = sum(reciprocal_ranks) / len(reciprocal_ranks) if reciprocal_ranks else 0.0
+
+    return {
+        "schema": "subactor.search/retrieval-benchmark/v1",
+        "k": k,
+        "rerank": rerank,
+        "metrics": {
+            "mean_precision_at_k": round(mean_precision, 4),
+            "mean_recall_at_k": round(mean_recall, 4),
+            "mrr": round(mrr, 4),
+            "p50_latency_ms": round(p50_latency, 3),
+            "p95_latency_ms": round(p95_latency, 3),
+            "mean_latency_ms": round(sum(latencies_ms) / len(latencies_ms), 3),
+        },
+        "cost": {
+            "llm_calls": llm_calls,
+            "cached_calls": cached_calls,
+            "estimated_cost_usd": round(llm_calls * 0.0001, 6),
+        },
+        "scenario_count": len(scenarios),
+        "details": scenario_details,
+    }
+
+
+def search_intents(db_path, text, mode='auto', io=None, rerank=None, rerank_fn=None):
     start = time.perf_counter()
     query = compile_intent(text, mode)
     if io in ('declared', 'inferred'):
         query.io = io
+    is_rerank = query.rerank if rerank is None else bool(rerank)
+    query.rerank = is_rerank
+    use_hybrid = is_rerank
+
     db = connect(db_path)
     try:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='intent_terms'").fetchone():
             raise ValueError('Brak indeksu intencji. Uruchom: subactor-search index-intents')
-        
+
         toolchain_result = None
         plan_result = None
         mermaid_result = None
@@ -152,52 +492,90 @@ def search_intents(db_path, text, mode='auto', io=None):
                 words = set(lexical_terms(record.get('description', '') + ' ' + record.get('operation_uri', '')))
                 return int(all(term in words for term in terms))
             db.create_function('intent_lexical_match', 1, lexical_match, deterministic=True)
-        placeholders = ','.join('?' for _ in query.capabilities)
-        params = [*query.capabilities, query.project, query.org + '/*', len(query.capabilities)]
-        # All required capabilities and filters must be supported by the same record.
-        sql = f'''WITH matched AS (
-          SELECT c.id FROM intent_terms t JOIN intent_records c ON c.id=t.record_id
-          WHERE t.term IN ({placeholders}) AND c.project GLOB ? AND c.project GLOB ?
-          GROUP BY c.id HAVING count(DISTINCT t.term)=?
-        ) SELECT c.body,c.priority,p.* FROM matched m JOIN intent_records c ON c.id=m.id
-          JOIN intent_projects p ON p.id=c.project WHERE 1=1'''
-        if not query.capabilities:
-            if query.chain_endpoints and not terms and not query.domain and not query.stage:
-                tc_projects = list(dict.fromkeys(s["project"] for tc in (toolchain_result.get("toolchains") or []) for s in tc.get("steps", [])))
-                if tc_projects:
-                    in_placeholders = ','.join('?' for _ in tc_projects)
-                    sql = f'''SELECT c.body,c.priority,p.* FROM intent_records c
-                      JOIN intent_projects p ON p.id=c.project WHERE c.project IN ({in_placeholders})'''
-                    params = list(tc_projects)
-                else:
-                    sql = '''SELECT c.body,c.priority,p.* FROM intent_records c
-                      JOIN intent_projects p ON p.id=c.project WHERE 1=0'''
-                    params = []
-            else:
-                sql = '''SELECT c.body,c.priority,p.* FROM intent_records c
-                  JOIN intent_projects p ON p.id=c.project WHERE c.project GLOB ? AND c.project GLOB ?'''
-                params = [query.project, query.org + '/*']
-        if terms:
-            sql += ' AND intent_lexical_match(c.body)=1'
+
+            def lexical_match_any(body):
+                folded_body = fold(body)
+                if not any(term in folded_body for term in terms):
+                    return 0
+                record = json.loads(body)
+                words = set(lexical_terms(record.get('description', '') + ' ' + record.get('operation_uri', '')))
+                return int(any(term in words for term in terms))
+            db.create_function('intent_lexical_match_any', 1, lexical_match_any, deterministic=True)
+
+        hard_clauses = ["c.project GLOB ?", "c.project GLOB ?"]
+        hard_params = [query.project, query.org + '/*']
         if query.domain:
-            sql += " AND json_extract(c.body, '$.domain') GLOB ?"
-            params.append(query.domain)
+            hard_clauses.append("json_extract(c.body, '$.domain') GLOB ?")
+            hard_params.append(query.domain)
         if query.stage:
-            sql += " AND json_extract(c.body, '$.stage') GLOB ?"
-            params.append(query.stage)
+            hard_clauses.append("json_extract(c.body, '$.stage') GLOB ?")
+            hard_params.append(query.stage)
         for field, value in [('inputs', query.input), ('outputs', query.output), ('effects', query.effect)]:
             if value:
                 # I/O types projected from the vocabulary stay explicitly marked as inferred.
                 paths = [field] if field == 'effects' or query.io == 'declared' else [field, 'inferred_' + field]
                 comparator = 'GLOB' if ('*' in value or '?' in value) else '='
-                sql += ' AND (' + ' OR '.join(
-                    f"EXISTS(SELECT 1 FROM json_each(c.body,'$.{path}') WHERE value {comparator} ?)" for path in paths) + ')'
-                params.extend([value] * len(paths))
-        sql += ' ORDER BY c.priority DESC,p.id,c.id'
+                hard_clauses.append('(' + ' OR '.join(
+                    f"EXISTS(SELECT 1 FROM json_each(c.body,'$.{path}') WHERE value {comparator} ?)" for path in paths) + ')')
+                hard_params.extend([value] * len(paths))
+
+        if use_hybrid:
+            channel_clauses = []
+            channel_params = []
+            if query.capabilities:
+                cap_placeholders = ','.join('?' for _ in query.capabilities)
+                channel_clauses.append(f"c.id IN (SELECT record_id FROM intent_terms WHERE term IN ({cap_placeholders}))")
+                channel_params.extend(query.capabilities)
+            if terms:
+                channel_clauses.append("intent_lexical_match_any(c.body)=1")
+
+            if channel_clauses:
+                sql = f'''SELECT c.body,c.priority,p.* FROM intent_records c
+                  JOIN intent_projects p ON p.id=c.project
+                  WHERE ({' AND '.join(hard_clauses)}) AND ({' OR '.join(channel_clauses)})
+                  ORDER BY c.priority DESC,p.id,c.id'''
+                params = [*hard_params, *channel_params]
+            else:
+                sql = f'''SELECT c.body,c.priority,p.* FROM intent_records c
+                  JOIN intent_projects p ON p.id=c.project
+                  WHERE {' AND '.join(hard_clauses)}
+                  ORDER BY c.priority DESC,p.id,c.id'''
+                params = hard_params
+        else:
+            placeholders = ','.join('?' for _ in query.capabilities)
+            if query.capabilities:
+                params = [*query.capabilities, *hard_params, len(query.capabilities)]
+                sql = f'''WITH matched AS (
+                  SELECT c.id FROM intent_terms t JOIN intent_records c ON c.id=t.record_id
+                  WHERE t.term IN ({placeholders}) AND {' AND '.join(hard_clauses)}
+                  GROUP BY c.id HAVING count(DISTINCT t.term)=?
+                ) SELECT c.body,c.priority,p.* FROM matched m JOIN intent_records c ON c.id=m.id
+                  JOIN intent_projects p ON p.id=c.project WHERE 1=1'''
+            else:
+                if query.chain_endpoints and not terms and not query.domain and not query.stage:
+                    tc_projects = list(dict.fromkeys(s["project"] for tc in (toolchain_result.get("toolchains") or []) for s in tc.get("steps", [])))
+                    if tc_projects:
+                        in_placeholders = ','.join('?' for _ in tc_projects)
+                        sql = f'''SELECT c.body,c.priority,p.* FROM intent_records c
+                          JOIN intent_projects p ON p.id=c.project WHERE c.project IN ({in_placeholders})'''
+                        params = list(tc_projects)
+                    else:
+                        sql = '''SELECT c.body,c.priority,p.* FROM intent_records c
+                          JOIN intent_projects p ON p.id=c.project WHERE 1=0'''
+                        params = []
+                else:
+                    sql = f'''SELECT c.body,c.priority,p.* FROM intent_records c
+                      JOIN intent_projects p ON p.id=c.project WHERE {' AND '.join(hard_clauses)}'''
+                    params = hard_params
+            if terms:
+                sql += ' AND intent_lexical_match(c.body)=1'
+            sql += ' ORDER BY c.priority DESC,p.id,c.id'
+
         results, seen = [], set()
+        candidate_pool = []
         for row in db.execute(sql, params):
             record = json.loads(row['body'])
-            identity = (row['id'], record.get('operation_uri', '')) if terms else row['id']
+            identity = (row['id'], record.get('operation_uri', '')) if (terms or use_hybrid) else row['id']
             if identity in seen:
                 continue
             seen.add(identity)
@@ -208,20 +586,48 @@ def search_intents(db_path, text, mode='auto', io=None):
                 if event['repository'] == row['id']:
                     quality.append({**event, 'head_matches': bool(row['head'] and event.get('head_sha') == row['head'])})
             words = set(lexical_terms(record.get('description', '') + ' ' + record.get('operation_uri', '')))
-            explanation = explain_intent_match(record, query, terms, words)
-            results.append({'project': row['id'], 'head': row['head'], 'indexed_at': row['indexed_at'],
-                            'match': record, 'match_explanation': explanation, 'profile': json.loads(row['profile']),
-                            'coverage': json.loads(row['coverage']), 'quality': quality})
-            if len(results) >= query.limit:
-                break
-        
+            score, sources = compute_hybrid_score(record, query, terms, words)
+            explanation = explain_intent_match(record, query, terms, words, candidate_sources=sources, hybrid_score=score)
+            hit = {
+                'project': row['id'], 'head': row['head'], 'indexed_at': row['indexed_at'],
+                'match': record, 'match_explanation': explanation, 'candidate_sources': sources,
+                'hybrid_score': score, 'profile': json.loads(row['profile']),
+                'coverage': json.loads(row['coverage']), 'quality': quality,
+                '_priority': row['priority'],
+            }
+            if use_hybrid:
+                candidate_pool.append(hit)
+                if len(candidate_pool) >= max(query.limit * 10, 50):
+                    break
+            else:
+                results.append(hit)
+                if len(results) >= query.limit:
+                    break
+
+        rerank_meta = None
+        if use_hybrid:
+            if is_rerank:
+                candidate_pool, rerank_meta = rerank_candidates(query.dsl(), candidate_pool, rerank_fn=rerank_fn)
+            else:
+                candidate_pool.sort(key=lambda x: (x.get("hybrid_score", 0.0), x.get("_priority", 0)), reverse=True)
+            for c in candidate_pool:
+                c.pop("_priority", None)
+            results = candidate_pool[:query.limit]
+        else:
+            for r in results:
+                r.pop("_priority", None)
+
         basis = (
-            'toolchain_composition'
-            if (query.chain_endpoints and not query.capabilities and not terms)
+            'hybrid_candidate_retrieval'
+            if is_rerank
             else (
-                ('capability_and_lexical_tokens' if query.capabilities else 'lexical_tokens')
-                if terms
-                else ('capability_conjunction' if query.capabilities else ('stage_filter' if query.stage else ('domain_filter' if query.domain else 'io_filter')))
+                'toolchain_composition'
+                if (query.chain_endpoints and not query.capabilities and not terms)
+                else (
+                    ('capability_and_lexical_tokens' if query.capabilities else 'lexical_tokens')
+                    if terms
+                    else ('capability_conjunction' if query.capabilities else ('stage_filter' if query.stage else ('domain_filter' if query.domain else 'io_filter')))
+                )
             )
         )
         declared_hits = sum(1 for r in results if r["match_explanation"]["io"]["is_strictly_declared"])
@@ -239,15 +645,19 @@ def search_intents(db_path, text, mode='auto', io=None):
             "io_filter": query.io,
         }
 
+        retrieval_info = {
+            'basis': basis,
+            'terms': list(terms),
+            'semantic_equivalence_verified': False,
+            'io_filter': query.io,
+        }
+        if rerank_meta is not None:
+            retrieval_info['rerank'] = rerank_meta
+
         ret = {
             'schema': 'subactor.search/intent-result/v1',
             'status': 'ok' if (results or (toolchain_result and toolchain_result.get("count", 0) > 0)) else 'no_evidence',
-            'retrieval': {
-                'basis': basis,
-                'terms': list(terms),
-                'semantic_equivalence_verified': False,
-                'io_filter': query.io,
-            },
+            'retrieval': retrieval_info,
             'query_coverage': query_coverage,
             'dsl': query.dsl(),
             'uri': query.uri(),
@@ -284,6 +694,9 @@ def format_toon(result: dict) -> str:
     cov = result.get("query_coverage")
     if cov:
         lines.append(f"COV: declared={cov.get('declared_io_hits')}/{cov.get('total_hits')} inferred={cov.get('inferred_io_hits')} stale={str(cov.get('staleness_detected', False)).lower()}")
+    rerank_info = result.get("retrieval", {}).get("rerank")
+    if rerank_info and rerank_info.get("enabled"):
+        lines.append(f"RERANK: status={rerank_info.get('status')} model={rerank_info.get('model')} cached={str(rerank_info.get('cached', False)).lower()}")
     if result.get("toolchain"):
         tc = result["toolchain"]
         lines.append(f"TC: {tc.get('input')} -> {tc.get('output')} (count: {tc.get('count', 0)})")
@@ -307,6 +720,12 @@ def format_toon(result: dict) -> str:
         out_mode = io_expl.get("output", {}).get("mode")
         if in_mode or out_mode:
             lines.append(f"    IO: in={in_mode or 'any'} out={out_mode or 'any'}")
+        if hit.get("rerank_score") is not None:
+            reason = hit.get("rerank_reason", "")
+            reason_part = f" reason=\"{reason}\"" if reason else ""
+            lines.append(f"    RANK: score={hit['rerank_score']:.3f}{reason_part}")
+        elif hit.get("hybrid_score") is not None:
+            lines.append(f"    SCORE: hybrid={hit['hybrid_score']:.3f}")
         if expl.get("summary"):
             lines.append(f"    M: {expl['summary']}")
         desc = m.get("description", "").replace("\n", " ").strip()
