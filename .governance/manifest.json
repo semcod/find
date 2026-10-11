@@ -54,6 +54,7 @@
           "README.md",
           "TODO.md",
           "CHANGELOG.md",
+          "LICENSE*",
           ".env.example",
           "goal.yaml",
           "project.sh",
