@@ -546,4 +546,266 @@ class SearchImprovementTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_cli_commands_and_error_handling(self):
+        import io
+        import json
+        from unittest.mock import patch
+        from contextlib import redirect_stdout, redirect_stderr
+        from subactor_search.__main__ import main
+
+        # 1. extract-intent console human-readable output formatting
+        pkg = self.root / "semcod" / "sample_cli_intent" / "src" / "sample_pkg"
+        pkg.mkdir(parents=True, exist_ok=True)
+        py_file = pkg / "tools.py"
+        py_file.write_text(
+            'def inspect_system_logs() -> str:\n'
+            '    """Inspect and extract system log entries for diagnostics."""\n'
+            '    return "logs"\n',
+            encoding="utf-8",
+        )
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(["extract-intent", str(py_file)])
+        self.assertEqual(code, 0)
+        self.assertIn("Wyodrębniono", out.getvalue())
+        self.assertIn("inspect_system_logs", out.getvalue())
+
+        # 2. extract-intent --json
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(["extract-intent", str(py_file), "--json"])
+        self.assertEqual(code, 0)
+        parsed = json.loads(out.getvalue())
+        self.assertEqual(parsed["schema"], "subactor.search/code-intents/v1")
+        self.assertTrue(len(parsed["records"]) >= 1)
+
+        # 3. extract-intent on empty folder (no python modules) -> exit 1
+        empty_dir = self.root / "empty_dir"
+        empty_dir.mkdir(parents=True, exist_ok=True)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = main(["extract-intent", str(empty_dir)])
+        self.assertEqual(code, 1)
+        self.assertIn("Nie znaleziono modułów Pythona", err.getvalue())
+
+        # 4. outdated CLI options: --summary, --toon, --json, default
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(["outdated", "--root", str(self.root), "--offline", "--summary"])
+        self.assertEqual(code, 0)
+        self.assertIn("Przeskanowano", out.getvalue())
+
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(["outdated", "--root", str(self.root), "--offline", "--toon"])
+        self.assertEqual(code, 0)
+        self.assertIn("OUTDATED: projects=", out.getvalue())
+
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(["outdated", "--root", str(self.root), "--offline", "--json"])
+        self.assertEqual(code, 0)
+        parsed = json.loads(out.getvalue())
+        self.assertIn("results", parsed)
+        self.assertIn("summary", parsed)
+
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(["outdated", "--root", str(self.root), "--offline"])
+        self.assertEqual(code, 0)
+
+        # 5. status and benchmark commands
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(["--db", str(self.db), "status"])
+        self.assertEqual(code, 0)
+        status_res = json.loads(out.getvalue())
+        self.assertIn("projects", status_res)
+
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(["--db", str(self.db), "benchmark", "--rounds", "1"])
+        self.assertEqual(code, 0)
+        bench_res = json.loads(out.getvalue())
+        self.assertIn("queries", bench_res)
+
+        # 6. Error handling: ValueError/OSError returns 2 with stderr json
+        err = io.StringIO()
+        with redirect_stderr(err):
+            with patch("subactor_search.__main__.status", side_effect=ValueError("Błędna baza")):
+                code = main(["--db", str(self.db), "status"])
+        self.assertEqual(code, 2)
+        self.assertIn("Błędna baza", err.getvalue())
+
+        # 7. KeyboardInterrupt returns 130
+        with patch("subactor_search.__main__.status", side_effect=KeyboardInterrupt()):
+            code = main(["--db", str(self.db), "status"])
+        self.assertEqual(code, 130)
+
+    def test_http_server_extended_endpoints_and_security(self):
+        import json
+        import threading
+        import urllib.request
+        import urllib.error
+        from subactor_search.__main__ import make_server
+
+        server = make_server(self.db, port=0)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        base_url = f"http://127.0.0.1:{server.server_port}"
+
+        try:
+            # 1. GET /outdated with json and toon
+            url_outdated_json = f"{base_url}/outdated?root={self.root}&offline=true"
+            with urllib.request.urlopen(url_outdated_json) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("results", body)
+                self.assertIn("summary", body)
+
+            url_outdated_toon = f"{base_url}/outdated?root={self.root}&offline=true&format=toon"
+            with urllib.request.urlopen(url_outdated_toon) as resp:
+                self.assertEqual(resp.status, 200)
+                body = resp.read().decode("utf-8")
+                self.assertIn("OUTDATED: projects=", body)
+
+            # 2. GET /projects with pattern and limit
+            url_projects = f"{base_url}/projects?pattern=*&limit=5"
+            with urllib.request.urlopen(url_projects) as resp:
+                self.assertEqual(resp.status, 200)
+                projects = json.loads(resp.read().decode("utf-8"))
+                self.assertIsInstance(projects, list)
+                self.assertTrue(len(projects) >= 1)
+
+            # 3. POST Host header validation (403 if non-local)
+            req_bad_host = urllib.request.Request(
+                f"{base_url}/pipeline/validate",
+                data=b'{"steps": []}',
+                headers={"Host": "evil.attacker.com", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_bad_host)
+            self.assertEqual(ctx.exception.code, 403)
+
+            # 4. POST Origin header rejection (403 if Origin present)
+            req_origin = urllib.request.Request(
+                f"{base_url}/pipeline/validate",
+                data=b'{"steps": []}',
+                headers={"Origin": "https://attacker.site", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_origin)
+            self.assertEqual(ctx.exception.code, 403)
+
+            # 5. POST request path too long (414 if len(path) > 8192)
+            long_path = "/pipeline/validate?" + ("a" * 8200)
+            req_long = urllib.request.Request(
+                f"{base_url}{long_path}",
+                data=b'{"steps": []}',
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_long)
+            self.assertEqual(ctx.exception.code, 414)
+
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_mcp_server_validations_and_toon_formatting(self):
+        from subactor_search.mcp_server import _tool_response, _select_protocol, PROTOCOL_VERSIONS
+        from subactor_search.intent_index import index_intents
+
+        index_intents(self.db, self.root)
+
+        # 1. Protocol selection fallback
+        self.assertEqual(_select_protocol("unknown-proto-v99"), PROTOCOL_VERSIONS[0])
+        self.assertEqual(_select_protocol("2024-11-05"), "2024-11-05")
+
+        # 2. find_toolchain with format="toon"
+        resp = _tool_response("find_toolchain", {
+            "input": "natural language",
+            "output": "terminal action",
+            "format": "toon",
+        }, self.db)
+        self.assertFalse(resp.get("isError", False))
+        self.assertIn("# toon:", resp["content"][0]["text"])
+
+        # 3. diagnose_pipeline_gap with format="toon"
+        resp = _tool_response("diagnose_pipeline_gap", {
+            "input": "nonexistent_input_type_xyz",
+            "output": "nonexistent_output_type_abc",
+            "format": "toon",
+        }, self.db)
+        self.assertFalse(resp.get("isError", False))
+        self.assertIn("# toon:", resp["content"][0]["text"])
+
+        # 4. search_intents with format="toon"
+        resp = _tool_response("search_intents", {
+            "query": "desktop control",
+            "format": "toon",
+        }, self.db)
+        self.assertFalse(resp.get("isError", False))
+        self.assertIn("# toon:", resp["content"][0]["text"])
+
+        # 5. check_outdated_dependencies with format="toon"
+        resp = _tool_response("check_outdated_dependencies", {
+            "offline": True,
+            "format": "toon",
+        }, self.db)
+        self.assertFalse(resp.get("isError", False))
+        self.assertIn("OUTDATED: projects=", resp["content"][0]["text"])
+
+        # 6. Validation error: unknown arguments
+        resp = _tool_response("list_projects", {
+            "pattern": "*",
+            "unexpected_param": True,
+        }, self.db)
+        self.assertTrue(resp["isError"])
+        self.assertIn("unknown_arguments:unexpected_param", resp["content"][0]["text"])
+
+        # 7. Validation error: find_toolchain invalid inputs
+        resp = _tool_response("find_toolchain", {
+            "input": "",
+            "output": "out",
+        }, self.db)
+        self.assertTrue(resp["isError"])
+        self.assertIn("input_must_be_1_to_100_characters", resp["content"][0]["text"])
+
+        # 8. Validation error: validate_pipeline_plan non-object
+        resp = _tool_response("validate_pipeline_plan", {
+            "plan": "not-a-dict",
+        }, self.db)
+        self.assertTrue(resp["isError"])
+        self.assertIn("plan_must_be_an_object", resp["content"][0]["text"])
+
+        # 9. Validation error: list_projects invalid limit
+        resp = _tool_response("list_projects", {
+            "limit": 0,
+        }, self.db)
+        self.assertTrue(resp["isError"])
+        self.assertIn("limit_must_be_1_to_10000", resp["content"][0]["text"])
+
+    def test_outdated_scanner_error_handling(self):
+        from unittest.mock import patch
+        import tempfile
+        from subactor_search.outdated import get_cache_file, VersionCache
+
+        # 1. get_cache_file handles OSError by falling back to tempdir
+        with patch("pathlib.Path.mkdir", side_effect=OSError("Permission denied")):
+            cache_file = get_cache_file()
+            self.assertIn(tempfile.gettempdir(), str(cache_file))
+
+        # 2. VersionCache.save handles write exceptions gracefully
+        with tempfile.TemporaryDirectory() as td:
+            cf = Path(td) / "test_cache.json"
+            cache = VersionCache(cache_file=cf)
+            cache._entries = {"pkg:pypi/requests": {"version": "2.31.0", "cached_at": 1000}}
+            cache._dirty = True
+            with patch("pathlib.Path.write_text", side_effect=OSError("Disk full")):
+                cache.save()
+
 
