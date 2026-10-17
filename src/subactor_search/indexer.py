@@ -71,7 +71,9 @@ _snapshot_core = _load_snapshot_core()
 # Bump whenever acquisition, redaction, profile extraction or chunking changes:
 # the fingerprint now identifies projection inputs, not the derived profile.
 VERSION = "indexer/v4"
-SKIP = {".git", ".worktrees", "worktrees", "node_modules", "vendor", "venv", ".venv",
+SKIP = {".git", ".worktrees", "worktrees", "preserved-worktrees", "koru-worktrees", "koru-audits",
+        "code2llm_output", "docs-generated", "comparison_output", "2025", "2026",
+        "node_modules", "vendor", "venv", ".venv",
         "__pycache__", "dist", "build", "target", "project", ".subactor", ".governance",
         ".idea", ".cache", "backups", "logs", "coverage"}
 LANGS = {".py": "Python", ".js": "JavaScript", ".mjs": "JavaScript", ".ts": "TypeScript",
@@ -402,7 +404,8 @@ def acquire(item, max_files, max_bytes, previous_fingerprint=None, snapshot=None
         paths.extend(tasks)
         paths = sorted({p for p in paths if p and safe_file(repo, p)},
                        key=lambda p: (2 if p in tasks else IMPORTANT.get(Path(p).name.lower(), 2 if p in REPORT_PATHS else
-                                                    3 if p.endswith(".md") else 5),
+                                                    3 if p.endswith(".md") else
+                                                    4 if (p.startswith("src/") or "/src/" in p) and not p.startswith(("tests/", "test/", "examples/")) else 5),
                                       -int(p.split('/')[1].split('-')[1]) if p in tasks else 0,
                                       len(Path(p).parts), p))
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:

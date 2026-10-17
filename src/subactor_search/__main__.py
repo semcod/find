@@ -341,6 +341,7 @@ def main(argv=None):
     outdated_cmd.add_argument("--json", action="store_true")
     outdated_cmd.add_argument("--toon", action="store_true")
     serve = commands.add_parser("serve")
+    serve.add_argument("--port", type=int, default=8766, help="Port HTTP (domyślnie: 8766)")
     extract_cmd = commands.add_parser("extract-intent", help="Extract code intents on the fly using autogrammar/code2schema or AST")
     extract_cmd.add_argument("path", type=Path, help="Path to repository or Python source tree")
     extract_cmd.add_argument("--role", choices=["command", "query", "orchestrator"], help="Filter by CQRS role")

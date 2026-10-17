@@ -1,0 +1,124 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-051",
+  "summary": "Fix serve port arg, FTS5 double-MATCH CTE latency, NL query hijacking, and intent symbol search",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-051/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/__main__.py",
+    "src/subactor_search/indexer.py",
+    "src/subactor_search/intent_adapters.py",
+    "src/subactor_search/intent_search.py",
+    "src/subactor_search/query.py",
+    "src/subactor_search/search.py",
+    "tests/test_search_improvements.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "3d7856f646420bd04e04d90f3d5ab7122e95b2b0",
+    "targetBranch": "main",
+    "outcome": "Fix CLI serve --port parser error, FTS5 double-MATCH CTE latency, NL query alias/topic hijacking, TOON sha256 header formatting, and code2schema symbol intent search and pure effect level mapping.",
+    "nonGoals": [
+      "Do not change SQLite database schema or external MCP tool wire protocols."
+    ],
+    "complexity": "M",
+    "estimatedMinutes": 45,
+    "budgets": {
+      "maxImplementationFiles": 9,
+      "maxAffectedComponents": 3,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Keep all changes localized within subactor_search CLI, indexer, NL query parser, FTS5 search query builder, and intent search/adapters.",
+      "components": [
+        {
+          "name": "subactor_search",
+          "paths": [
+            "src/subactor_search/__main__.py",
+            "src/subactor_search/indexer.py",
+            "src/subactor_search/intent_adapters.py",
+            "src/subactor_search/intent_search.py",
+            "src/subactor_search/query.py",
+            "src/subactor_search/search.py"
+          ]
+        },
+        {
+          "name": "tests",
+          "paths": [
+            "tests/test_search_improvements.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert the ticket-051 commit on main."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "NO_AUTOUPDATE=1 PYTHONPATH=src:. python3 -m pytest -q tests/test_search_improvements.py"
+        ],
+        "evidence": "serve parser --port default and custom value tests pass."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "NO_AUTOUPDATE=1 PYTHONPATH=src:. python3 -m pytest -q"
+        ],
+        "evidence": "Indexer discovery and acquisition sorting tests pass."
+      },
+      {
+        "criterion": "AC-03",
+        "commands": [
+          "NO_AUTOUPDATE=1 PYTHONPATH=src:. python3 -m pytest -q tests/test_search_improvements.py"
+        ],
+        "evidence": "NL query parser tests for quality gate, runtime error, and multi-word queries pass."
+      },
+      {
+        "criterion": "AC-04",
+        "commands": [
+          "NO_AUTOUPDATE=1 PYTHONPATH=src:. python3 -m pytest -q tests/test_search_improvements.py"
+        ],
+        "evidence": "FTS5 search and format_toon H: sha256 tests pass."
+      },
+      {
+        "criterion": "AC-05",
+        "commands": [
+          "NO_AUTOUPDATE=1 PYTHONPATH=src:. python3 -m pytest -q"
+        ],
+        "evidence": "Intent search and adapter symbol/effect_level tests pass."
+      },
+      {
+        "criterion": "AC-06",
+        "commands": [
+          "NO_AUTOUPDATE=1 PYTHONPATH=src:. python3 -m pytest -q",
+          "./project/governance-check.sh"
+        ],
+        "evidence": "Full pytest suite and governance-check.sh pass."
+      }
+    ]
+  }
+}

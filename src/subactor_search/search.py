@@ -91,85 +91,31 @@ def ask(db_path, text, mode="auto", timeout=12, limit=None):
             docs_where += " AND d.kind=?"
             docs_params.append(query.kind)
         if expression:
-            # Resolve a bounded scope in FTS, with SQL as the identity authority.
-            candidate_expression = expression
-            scoped = None
-            if query.project != "*" or query.org != "*" or query.lang:
-                scoped = db.execute("SELECT p.id FROM projects p WHERE " + where + " LIMIT ?",
-                                    params + [_FTS_SCOPE_LIMIT + 1]).fetchall()
-                if 0 < len(scoped) <= _FTS_SCOPE_LIMIT:
-                    scope = " OR ".join('"' + r[0].replace('"', '""') + '"' for r in scoped)
-                    candidate_expression = "(" + expression + ") AND project:(" + scope + ")"
-            # Query authority tiers separately, stopping once the result is full.
-            # Root-path FTS phrases are only prefilters: SQL rejects nested paths
-            # and tokenizer collisions. Scores use the ORIGINAL expression, so
-            # neither scope nor tier tokens change BM25 or tie ordering.
             roots = "d.path IN ('package.json','pyproject.toml','Cargo.toml','go.mod')"
             readme = "lower(d.path)='readme.md'"
-            manifest_fts = 'path:(^"package.json" OR ^"pyproject.toml" OR ^"Cargo.toml" OR ^"go.mod")'
-            tiers = [("1", "", "")]
+            authority = ""
             if query.topic == "tasks":
-                tiers = [("1", 'path:^"project/ticket"' if query.kind == "task" else "",
-                          "CAST(substr(d.path,16) AS INTEGER) DESC,d.start_line,")]
+                authority = "CAST(substr(d.path,16) AS INTEGER) DESC,d.start_line,"
             elif query.topic:
-                root_tiers = [(readme, 'path:^"README.md"', ""), (roots, manifest_fts, "")]
-                if query.topic in {"stack", "dependencies", "config"}:
-                    root_tiers.reverse()
-                rest = "NOT (" + roots + ") AND NOT (" + readme + ")"
-                tiers = root_tiers + [(rest + " AND d.kind='docs'", "", ""),
-                                      (rest + " AND d.kind!='docs'", "", "")]
-            if query.topic and query.topic != "tasks" and scoped is not None and len(scoped) <= _FTS_SCOPE_LIMIT:
-                # A tiny project slice already bounds document reads. Rank once
-                # instead of recomputing global term statistics for each tier.
                 authority = ("CASE WHEN " + roots + " THEN " +
                              ("0" if query.topic in {"stack", "dependencies", "config"} else "2") +
                              " WHEN " + readme + " THEN 1 WHEN d.kind='docs' THEN 3 ELSE 4 END,")
-                tiers = [("1", "", authority)]
+            sql = ("SELECT d.id,bm25(search_fts,1,2,2) AS score FROM search_fts "
+                   "JOIN documents d ON d.id=search_fts.rowid JOIN projects p ON p.id=d.project "
+                   "WHERE search_fts MATCH ? AND " + docs_where +
+                   " ORDER BY " + authority + "score,d.project,d.path,d.start_line LIMIT ?")
             ranked = []
-            for predicate, path_expression, authority in tiers:
-                if scoped == [] or len(ranked) == query.limit:
-                    break
-                candidates = candidate_expression
-                if path_expression:
-                    candidates = "(" + candidates + ") AND " + path_expression
-                # Materialize only IDs and scores. Joining wide document rows
-                # while scoring every match caused fleet topic timeouts.
-                sql = ("WITH scores AS MATERIALIZED (SELECT rowid AS id,"
-                       "bm25(search_fts,1,2,2) AS score FROM search_fts WHERE search_fts MATCH ?) "
-                       "SELECT d.id,s.score FROM search_fts "
-                       "JOIN documents d ON d.id=search_fts.rowid "
-                       "JOIN scores s ON s.id=d.id JOIN projects p ON p.id=d.project "
-                       "WHERE search_fts MATCH ? AND " + docs_where + " AND " + predicate +
-                       " ORDER BY " + authority + "s.score,d.project,d.path,d.start_line LIMIT ?")
-                ranked.extend(db.execute(sql, [expression, candidates] + docs_params +
-                                         [query.limit - len(ranked)]).fetchall())
+            if selected:
+                ranked = db.execute(sql, [expression] + docs_params + [query.limit]).fetchall()
 
             # Query relaxation fallback: if strict multi-term AND returns no results,
             # fall back to disjunctive (OR) scoring so partial matches with high BM25 rank.
-            if not ranked and query.text:
+            if not ranked and selected and query.text:
                 raw_words = re.findall(r"\w+", query.text, re.UNICODE)
                 if len(raw_words) > 1 and " OR " not in query.text:
                     relaxed_expr = match_expression(query, relaxed=True)
                     if relaxed_expr and relaxed_expr != expression:
-                        candidate_relaxed = relaxed_expr
-                        if query.project != "*" or query.org != "*" or query.lang:
-                            if scoped is not None and 0 < len(scoped) <= _FTS_SCOPE_LIMIT:
-                                candidate_relaxed = "(" + relaxed_expr + ") AND project:(" + scope + ")"
-                        for predicate, path_expression, authority in tiers:
-                            if scoped == [] or len(ranked) == query.limit:
-                                break
-                            candidates = candidate_relaxed
-                            if path_expression:
-                                candidates = "(" + candidates + ") AND " + path_expression
-                            sql = ("WITH scores AS MATERIALIZED (SELECT rowid AS id,"
-                                   "bm25(search_fts,1,2,2) AS score FROM search_fts WHERE search_fts MATCH ?) "
-                                   "SELECT d.id,s.score FROM search_fts "
-                                   "JOIN documents d ON d.id=search_fts.rowid "
-                                   "JOIN scores s ON s.id=d.id JOIN projects p ON p.id=d.project "
-                                   "WHERE search_fts MATCH ? AND " + docs_where + " AND " + predicate +
-                                   " ORDER BY " + authority + "s.score,d.project,d.path,d.start_line LIMIT ?")
-                            ranked.extend(db.execute(sql, [relaxed_expr, candidates] + docs_params +
-                                                     [query.limit - len(ranked)]).fetchall())
+                        ranked = db.execute(sql, [relaxed_expr] + docs_params + [query.limit]).fetchall()
                         if ranked:
                             expression = relaxed_expr
             rows = []
@@ -308,7 +254,7 @@ def format_toon(result: dict) -> str:
     for ev in evidence:
         lines.append(f"  - P: {ev.get('project', '')}")
         lines.append(f"    F: {ev.get('path', '')}#L{ev.get('line_start', 1)}-L{ev.get('line_end', 1)}")
-        sha = ev.get('file_sha256', '')
+        sha = ev.get("sha256") or ev.get("file_sha256", "")
         if sha:
             lines.append(f"    H: {sha[:16]}...")
         excerpt = ev.get("excerpt", "").strip().replace("\n", " ")

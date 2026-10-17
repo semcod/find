@@ -1,6 +1,5 @@
 """Search DSL v1 and explicit Polish/English NL normalization."""
 
-import json
 import re
 import shlex
 import unicodedata
@@ -55,7 +54,24 @@ GENERIC_ALIASES = STOP | set(TOPICS) | {
     "docs", "documentation", "search", "test", "tests", "data", "schema",
     "shell", "terminal", "agent", "agents", "session", "sessions", "pc",
     "desktop", "bot", "drive", "driver", "tools", "tool", "client", "clients",
+    "quality", "report", "runtime", "core", "backend", "contract", "contracts",
+    "deployment", "deploy", "intent", "goal", "costs", "shared", "edge",
+    "rebuild", "regres", "inspect", "performance", "modularity", "priority",
+    "status", "merge", "logs", "offer", "brand", "skills", "mobile", "www",
+    "examples", "scripts", "app", "web",
 }
+
+
+def _matches_topic_prefix(word: str, prefixes: tuple[str, ...]) -> bool:
+    if "_" in word:
+        return False
+    for p in prefixes:
+        if p == "run":
+            if word in {"run", "runs", "running"}:
+                return True
+        elif word.startswith(p):
+            return True
+    return False
 
 
 def fold(text):
@@ -111,6 +127,7 @@ def parse_nl(text, project_ids):
     if re.search(r"\b(nie|bez|not|without|except)\b", normalized):
         raise ValueError("NL v1 nie interpretuje negacji. Zadaj pytanie o obecne dane lub użyj DSL.")
     query = Query(mode="nl")
+    triggers = tuple(p for prefixes in TOPIC_WORDS.values() for p in prefixes)
     explicit = re.findall(r"(?<![\w/])[\w.-]+/[\w.*-]+", text)
     if explicit:
         if len(set(explicit)) > 1:
@@ -122,7 +139,20 @@ def parse_nl(text, project_ids):
                    if fold(p.split("/", 1)[1]) not in GENERIC_ALIASES and re.search(
             r"(?<![\w-])" + re.escape(fold(p.split("/", 1)[1])) + r"(?![\w-])", normalized)]
         if len(matches) > 1:
-            raise ValueError("Niejednoznaczny projekt: " + ", ".join(matches[:8]) + ". Podaj owner/repo.")
+            matched_aliases = {fold(p.split("/", 1)[1]) for p in matches}
+            explicit_proj_ref = any(
+                re.search(r"\b(?:projekt\w*|project\w*|repo\w*|w)\s+" + re.escape(alias) + r"(?![\w-])", normalized)
+                for alias in matched_aliases
+            )
+            all_words = re.findall(r"[\w+#.-]+", normalized)
+            non_project_words = [
+                w for w in all_words
+                if w not in STOP and w not in matched_aliases and not _matches_topic_prefix(w, triggers)
+            ]
+            if not explicit_proj_ref and (len(matched_aliases) > 1 or len(non_project_words) > 1):
+                matches = []
+            else:
+                raise ValueError("Niejednoznaczny projekt: " + ", ".join(matches[:8]) + ". Podaj owner/repo.")
         if matches:
             query.project = matches[0]
             normalized = normalized.replace(fold(matches[0].split("/", 1)[1]), " ")
@@ -130,12 +160,11 @@ def parse_nl(text, project_ids):
     words = re.findall(r"[\w+#.-]+", normalized)
     topic_words = re.findall(r"[\w+#.-]+", topic_normalized)
     for topic, prefixes in TOPIC_WORDS.items():
-        if any(word.startswith(prefixes) for word in topic_words):
+        if any(_matches_topic_prefix(word, prefixes) for word in topic_words):
             query.topic = topic
             break
     # A topic is a convenience filter; meaningful terms beyond its trigger are retained.
-    triggers = tuple(p for prefixes in TOPIC_WORDS.values() for p in prefixes)
-    terms = [w for w in words if w not in STOP and not w.startswith(triggers)]
+    terms = [w for w in words if w not in STOP and not _matches_topic_prefix(w, triggers)]
     if query.topic == "overview" and query.project != "*":
         terms = []
     query.text = " ".join(terms[:24])

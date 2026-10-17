@@ -487,13 +487,21 @@ def search_intents(db_path, text, mode='auto', io=None, rerank=None, rerank_fn=N
                 )
 
         terms = lexical_terms(query.text)
+        def _record_lexical_text(record: dict) -> str:
+            target = record.get('target') or {}
+            sym = target.get('symbol', '') if isinstance(target, dict) else ''
+            rep_file = target.get('reported_file', '') if isinstance(target, dict) else ''
+            sym_words = sym.replace('_', ' ') if sym else ''
+            file_words = rep_file.replace('_', ' ').replace('.', ' ').replace('/', ' ') if rep_file else ''
+            return ' '.join(p for p in (record.get('description', ''), record.get('operation_uri', ''), sym, sym_words, rep_file, file_words) if p)
+
         if terms:
             def lexical_match(body):
                 folded_body = fold(body)
                 if not all(term in folded_body for term in terms):
                     return 0
                 record = json.loads(body)
-                words = set(lexical_terms(record.get('description', '') + ' ' + record.get('operation_uri', '')))
+                words = set(lexical_terms(_record_lexical_text(record)))
                 return int(all(term in words for term in terms))
             db.create_function('intent_lexical_match', 1, lexical_match, deterministic=True)
 
@@ -502,7 +510,7 @@ def search_intents(db_path, text, mode='auto', io=None, rerank=None, rerank_fn=N
                 if not any(term in folded_body for term in terms):
                     return 0
                 record = json.loads(body)
-                words = set(lexical_terms(record.get('description', '') + ' ' + record.get('operation_uri', '')))
+                words = set(lexical_terms(_record_lexical_text(record)))
                 return int(any(term in words for term in terms))
             db.create_function('intent_lexical_match_any', 1, lexical_match_any, deterministic=True)
 
@@ -579,7 +587,14 @@ def search_intents(db_path, text, mode='auto', io=None, rerank=None, rerank_fn=N
         candidate_pool = []
         for row in db.execute(sql, params):
             record = json.loads(row['body'])
-            identity = (row['id'], record.get('operation_uri', '')) if (terms or use_hybrid) else row['id']
+            target = record.get('target') or {}
+            op_key = (
+                record.get('operation_uri')
+                or (target.get('symbol') if isinstance(target, dict) else '')
+                or (target.get('reported_file') if isinstance(target, dict) else '')
+                or ''
+            )
+            identity = (row['id'], op_key) if (terms or use_hybrid) else row['id']
             if identity in seen:
                 continue
             seen.add(identity)
@@ -589,7 +604,7 @@ def search_intents(db_path, text, mode='auto', io=None, rerank=None, rerank_fn=N
             for event in json.loads(row['quality']):
                 if event['repository'] == row['id']:
                     quality.append({**event, 'head_matches': bool(row['head'] and event.get('head_sha') == row['head'])})
-            words = set(lexical_terms(record.get('description', '') + ' ' + record.get('operation_uri', '')))
+            words = set(lexical_terms(_record_lexical_text(record)))
             score, sources = compute_hybrid_score(record, query, terms, words)
             explanation = explain_intent_match(record, query, terms, words, candidate_sources=sources, hybrid_score=score)
             hit = {
@@ -740,6 +755,7 @@ def format_toon(result: dict) -> str:
 
 EFFECT_LEVELS = {
     "pure": 0,
+    "none": 0,
     "read": 1,
     "read-only": 1,
     "write": 2,

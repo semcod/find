@@ -119,12 +119,15 @@ def record(doc, description, *, source_schema, selector="", capabilities=None,
             stage = "extract"
         else:
             stage = "extract"
+    needle = description
+    if isinstance(target, dict) and needle not in doc.get("body", ""):
+        needle = target.get("symbol") or target.get("reported_file") or description
     return {"capabilities": sorted(set(inferred)), "description": redact(description)[:1200],
             "inputs": list(inputs), "outputs": list(outputs), "effects": list(effects),
             "domain": domain, "stage": stage, "commands": list(commands), "source_schema": source_schema,
             "basis": "declared" if source_schema != "code2schema.SchemaIR" else "analyzer_report",
             "verified_runtime": False, "priority": priority, "target": target,
-            "evidence": evidence(doc, selector, description)}
+            "evidence": evidence(doc, selector, needle)}
 
 
 def projected_description(doc, description, source_schema, **kwargs):
