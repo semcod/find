@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from subactor_search.indexer import index_fleet
-from subactor_search.query import compile_query, match_expression, fold
+from subactor_search.query import compile_query
 from subactor_search.search import ask
 
 
@@ -256,7 +256,6 @@ class SearchImprovementTests(unittest.TestCase):
             format_code_intents_toon,
             _classify_cqrs_role,
             _detect_side_effects,
-            _ast_extract_module,
         )
         from subactor_search.intent_adapters import adapt
         from subactor_search.__main__ import main, make_server
@@ -388,7 +387,7 @@ class SearchImprovementTests(unittest.TestCase):
         import os
         import time
         from pathlib import Path
-        from unittest.mock import patch, MagicMock
+        from unittest.mock import patch
         from subactor_search.autoupdate import (
             _is_newer,
             _get_cache_dir,
@@ -807,5 +806,93 @@ class SearchImprovementTests(unittest.TestCase):
             cache._dirty = True
             with patch("pathlib.Path.write_text", side_effect=OSError("Disk full")):
                 cache.save()
+
+    def test_serve_cli_port_argument(self):
+        from unittest.mock import patch, MagicMock
+        from subactor_search.__main__ import main
+
+        mock_server = MagicMock()
+        mock_server.server_port = 8766
+
+        with patch("subactor_search.__main__.status", return_value={}), \
+             patch("subactor_search.__main__.make_server", return_value=mock_server) as mock_make:
+            self.assertEqual(main(["--db", str(self.db), "serve"]), 0)
+            mock_make.assert_called_once_with(self.db, port=8766)
+
+        mock_server_custom = MagicMock()
+        mock_server_custom.server_port = 9988
+        with patch("subactor_search.__main__.status", return_value={}), \
+             patch("subactor_search.__main__.make_server", return_value=mock_server_custom) as mock_make:
+            self.assertEqual(main(["--db", str(self.db), "serve", "--port", "9988"]), 0)
+            mock_make.assert_called_once_with(self.db, port=9988)
+
+    def test_format_toon_includes_sha256_hash(self):
+        from subactor_search.search import ask, format_toon
+
+        res = ask(self.db, "desktop")
+        self.assertEqual(res["status"], "ok")
+        toon = format_toon(res)
+        self.assertIn("H: ", toon)
+        expected_prefix = res["evidence"][0]["sha256"][:16]
+        self.assertIn(f"H: {expected_prefix}...", toon)
+
+    def test_parse_nl_no_hijacking_for_quality_gate_or_runtime_error(self):
+        from subactor_search.query import parse_nl
+
+        ids = [
+            "semcod/quality", "semcod/runtime", "semcod/core", "semcod/backend",
+            "alpha/foo", "beta/bar",
+        ]
+        q_quality = parse_nl("quality gate", ids)
+        self.assertEqual(q_quality.project, "*")
+        self.assertEqual(q_quality.topic, "")
+        self.assertEqual(q_quality.text, "quality gate")
+
+        q_runtime = parse_nl("runtime error", ids)
+        self.assertEqual(q_runtime.project, "*")
+        self.assertEqual(q_runtime.topic, "")
+        self.assertEqual(q_runtime.text, "runtime error")
+
+        q_snake = parse_nl("start_line task_status", ids)
+        self.assertEqual(q_snake.topic, "")
+        self.assertEqual(q_snake.text, "start_line task_status")
+
+        # Multi-word query with multiple unprefixed non-generic repo aliases does not crash
+        q_multi = parse_nl("foo bar integration check", ids)
+        self.assertEqual(q_multi.project, "*")
+        self.assertIn("foo", q_multi.text)
+        self.assertIn("bar", q_multi.text)
+
+    def test_effect_levels_none_and_code2schema_symbol_lexical_search(self):
+        from subactor_search.intent_search import EFFECT_LEVELS, search_intents
+        from subactor_search.intent_index import index_intents
+
+        self.assertEqual(EFFECT_LEVELS.get("none"), 0)
+
+        repo = self.root / "semcod" / "symsearch"
+        pkg = repo / "src" / "symsearch"
+        pkg.mkdir(parents=True, exist_ok=True)
+        (repo / "README.md").write_text("# Symsearch\n")
+        (pkg / "handlers.py").write_text(
+            'def alpha_custom_symbol(x: str) -> str:\n'
+            '    """First docstring without function name."""\n'
+            '    return x\n\n'
+            'def beta_custom_symbol(y: str) -> str:\n'
+            '    """Second docstring without function name."""\n'
+            '    return y\n',
+            encoding="utf-8",
+        )
+        index_intents(self.db, self.root)
+
+        res_alpha = search_intents(self.db, "text:alpha_custom_symbol")
+        self.assertEqual(res_alpha["status"], "ok")
+        self.assertEqual(len(res_alpha["results"]), 1)
+        self.assertEqual(res_alpha["results"][0]["match"]["target"]["symbol"], "alpha_custom_symbol")
+
+        res_both = search_intents(self.db, "text:handlers")
+        symbols = {r["match"]["target"]["symbol"] for r in res_both["results"] if r["match"].get("target")}
+        self.assertIn("alpha_custom_symbol", symbols)
+        self.assertIn("beta_custom_symbol", symbols)
+
 
 
