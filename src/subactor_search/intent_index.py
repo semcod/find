@@ -15,7 +15,8 @@ SOURCES = ('dsl-manifest.json', 'README.md', 'readme.md', 'SUMD.md', 'sumd.md',
            'docs/SUMD.md', 'docs/sumd.md', 'pyproject.toml',
            'package.json', 'project_schema.json', 'schema.json', 'intract-scan.json',
            'intract-report.json', 'reflex.analysis.json', 'reflex-report.json',
-           'docs/usermanual.yaml', 'usermanual.yaml', '.governance/manifest.json')
+           'docs/usermanual.yaml', 'usermanual.yaml', '.governance/manifest.json',
+           'projections.json', 'code2llm_output/projections.json')
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS intent_projects(
  id TEXT PRIMARY KEY, root TEXT NOT NULL, path TEXT NOT NULL, head TEXT,
