@@ -18,7 +18,7 @@ from .intent_contracts import project_catalog
 from .indexer import redact
 from .intent_query import VOCABULARY, concepts
 
-VERSION = "intent-adapters/v6"
+VERSION = "intent-adapters/v7"
 MAX_RECORDS = 512
 
 
@@ -125,7 +125,7 @@ def record(doc, description, *, source_schema, selector="", capabilities=None,
     return {"capabilities": sorted(set(inferred)), "description": redact(description)[:1200],
             "inputs": list(inputs), "outputs": list(outputs), "effects": list(effects),
             "domain": domain, "stage": stage, "commands": list(commands), "source_schema": source_schema,
-            "basis": "declared" if source_schema != "code2schema.SchemaIR" else "analyzer_report",
+            "basis": "declared" if source_schema not in ("code2schema.SchemaIR", "code2llm.projection/v1") else "analyzer_report",
             "verified_runtime": False, "priority": priority, "target": target,
             "evidence": evidence(doc, selector, needle)}
 
@@ -310,5 +310,31 @@ def adapt(doc):
                                       target={"reported_file": str(module.get("path", ""))[:300],
                                               "symbol": function["name"][:200], "source_verified": False}))
         if len(modules) > MAX_RECORDS:
+            gaps.append(path + ":record_limit")
+    elif isinstance(data, dict) and data.get("schema") == "code2llm.projection/v1":
+        # Bounded reuse contract (code2llm -f projections): symbol catalog with
+        # per-record provenance; no analyzer internals are vendored here.
+        entries = data.get("records", [])
+        stats = data.get("stats", {})
+        producer = data.get("producer", {})
+        version = str(producer.get("version", "")) if isinstance(producer, dict) else ""
+        if not isinstance(entries, list):
+            return [], [], [path + ":invalid_projection_records"]
+        for i, entry in enumerate(entries[:MAX_RECORDS]):
+            if (not isinstance(entry, dict) or not isinstance(entry.get("symbol"), str)
+                    or not isinstance(entry.get("file"), str)):
+                gaps.append(path + ":invalid_projection_record")
+                continue
+            kind = entry.get("kind") if isinstance(entry.get("kind"), str) else "symbol"
+            description = f"code2llm {kind}: {entry['symbol']} ({version})".strip()
+            records.append(record(doc, description, source_schema="code2llm.projection/v1",
+                                  selector=f"/records/{i}",
+                                  capabilities=["symbol.search", f"code2llm.{kind}"],
+                                  stage="extract", priority=6,
+                                  target={"reported_file": entry["file"][:300],
+                                          "symbol": entry["symbol"][:200],
+                                          "reported_line": entry.get("line"),
+                                          "source_verified": False}))
+        if len(entries) > MAX_RECORDS or (isinstance(stats, dict) and stats.get("truncated")):
             gaps.append(path + ":record_limit")
     return records, quality, sorted(set(gaps))

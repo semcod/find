@@ -87,6 +87,7 @@ IMPORTANT = {"readme.md": 0, "sumd.md": 0, "pyproject.toml": 1, "package.json": 
 REPORT_PATHS = [
     "map.toon.yaml", "context.md", "analysis.toon", "analysis.json", "todocs.json",
     "code2llm_output/map.toon.yaml", "code2llm_output/context.md",
+    "projections.json", "code2llm_output/projections.json",
     ".nlp2dsl/registry/environment.json", ".nlp2dsl/registry/environment.yaml",
     ".nlp2dsl/registry/environment.doql.less",
     "docs/usermanual.yaml", "usermanual.yaml", "docs/USER_MANUAL.md", "USER_MANUAL.md",
@@ -442,7 +443,7 @@ def acquire(item, max_files, max_bytes, previous_fingerprint=None, snapshot=None
         suffix = file.suffix.lower()
         kind = "docs" if suffix in {".md", ".rst", ".txt"} else (
             "code" if suffix in LANGS else "config")
-        if any(x in rel.lower() for x in ("toon", "code2llm_output", "todocs", "environment.")):
+        if any(x in rel.lower() for x in ("toon", "code2llm_output", "todocs", "environment.", "projections.json")):
             kind = "analysis"
         if rel in tasks:
             kind = "task"
