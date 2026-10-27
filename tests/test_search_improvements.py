@@ -894,5 +894,67 @@ class SearchImprovementTests(unittest.TestCase):
         self.assertIn("alpha_custom_symbol", symbols)
         self.assertIn("beta_custom_symbol", symbols)
 
+    def test_ticket_orchestration_intent_and_declared_description_priority(self):
+        import json
+        from subactor_search.intent_index import index_intents
+        from subactor_search.intent_search import search_intents
+        from subactor_search.intent_query import compile_intent
+        from subactor_search.search import ask
+        from subactor_search.indexer import index_fleet
+
+        # 1. Verify NL/DSL compilation for ticket-orchestration
+        q_pl = compile_intent("analiza i orkiestracja ticketów w backlogu")
+        self.assertEqual(q_pl.capabilities, ("ticket-orchestration",))
+        q_en = compile_intent("autonomous ticket execution and planfile dag scheduling")
+        self.assertEqual(q_en.capabilities, ("ticket-orchestration",))
+
+        # 2. Verify declared README/pyproject descriptions (priority=4) rank ahead of code2schema functions (priority=3)
+        repo_decl = self.root / "semcod" / "planfile-orch"
+        repo_decl.mkdir(parents=True, exist_ok=True)
+        (repo_decl / "README.md").write_text(
+            "# Planfile Orchestrator\n\nAutonomous ticket analysis, backlog prioritization and DAG task orchestration.\n",
+            encoding="utf-8",
+        )
+        (repo_decl / "pyproject.toml").write_text(
+            '[project]\nname="planfile-orch"\nversion="0.1.0"\ndescription="Strategic ticket management and task queue orchestration"\n',
+            encoding="utf-8",
+        )
+
+        repo_fn = self.root / "zzz" / "fn-only"
+        repo_fn.mkdir(parents=True, exist_ok=True)
+        (repo_fn / "project_schema.json").write_text(
+            json.dumps({
+                "system": {"type": "code2schema"},
+                "modules": [{
+                    "path": "src/worker.py",
+                    "functions": [{
+                        "name": "orchestrate_ticket_queue",
+                        "role": "orchestrator",
+                        "docstring": "Analyze ticket backlog and orchestrate task queue.",
+                        "side_effects": [],
+                    }],
+                }],
+            }),
+            encoding="utf-8",
+        )
+
+        index_intents(self.db, self.root)
+        res = search_intents(self.db, "analiza i orkiestracja ticketów")
+        self.assertEqual(res["status"], "ok")
+        projects = [r["project"] for r in res["results"]]
+        self.assertIn("semcod/planfile-orch", projects)
+        self.assertIn("zzz/fn-only", projects)
+        self.assertLess(projects.index("semcod/planfile-orch"), projects.index("zzz/fn-only"))
+        decl_hit = next(r for r in res["results"] if r["project"] == "semcod/planfile-orch")
+        self.assertEqual(decl_hit["match"]["priority"], 4)
+
+        # 3. Verify Polish orchestration/backlog synonyms in FTS5 ask()
+        index_fleet(self.db, self.root)
+        ask_res = ask(self.db, "autonomiczna orkiestracja backlogu")
+        self.assertEqual(ask_res["status"], "ok")
+        ask_projects = {e["project"] for e in ask_res["evidence"]}
+        self.assertIn("semcod/planfile-orch", ask_projects)
+
+
 
 

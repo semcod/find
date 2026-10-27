@@ -344,6 +344,9 @@ Compile natural language to DSL workflows.
             ('Extract flowchart and execution flow from code', ('code-to-flow',)),
             ('Wyszukiwanie projektów w indeksie semantycznym', ('semantic-retrieval',)),
             ('Semantic retrieval of codebase and projects', ('semantic-retrieval',)),
+            ('Analiza i orkiestracja ticketów', ('ticket-orchestration',)),
+            ('Autonomous ticket analysis and backlog orchestration', ('ticket-orchestration',)),
+            ('Planfile DAG analysis and task scheduling', ('ticket-orchestration',)),
         ]
         for query_text, expected_caps in cases:
             with self.subTest(query=query_text):

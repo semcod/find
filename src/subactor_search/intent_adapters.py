@@ -18,7 +18,7 @@ from .intent_contracts import project_catalog
 from .indexer import redact
 from .intent_query import VOCABULARY, concepts
 
-VERSION = "intent-adapters/v7"
+VERSION = "intent-adapters/v9"
 MAX_RECORDS = 512
 
 
@@ -156,7 +156,7 @@ def adapt(doc):
             prose = paragraph.strip()
             if not prose or prose.startswith(("#", "|", "!", "<", "[", "-", "*", ">")):
                 continue
-            item = projected_description(doc, prose, "readme.declaration")
+            item = projected_description(doc, prose, "readme.declaration", priority=4)
             if item:
                 records.append(item)
         return records[:24], quality, gaps
@@ -171,7 +171,7 @@ def adapt(doc):
             prose = paragraph.strip()
             if not prose or prose.startswith(("#", "|", "!", "<", "[", "-", "*", ">")):
                 continue
-            item = projected_description(doc, prose, "sumd.declaration", domain=domain, priority=3)
+            item = projected_description(doc, prose, "sumd.declaration", domain=domain, priority=4)
             if item:
                 records.append(item)
         intent_match = re.search(r"^##\s+Intent\s*\n+([^#\n][^\n]+)", body, flags=re.M)

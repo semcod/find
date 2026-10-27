@@ -1,0 +1,29 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-053",
+  "summary": "Add ticket-orchestration intent capability and prioritize declared project descriptions",
+  "workstream": "application",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P1",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-053/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subactor_search/intent_adapters.py",
+    "src/subactor_search/intent_index.py",
+    "src/subactor_search/intent_query.py",
+    "src/subactor_search/query.py",
+    "tests/test_intent.py",
+    "tests/test_search_improvements.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}
