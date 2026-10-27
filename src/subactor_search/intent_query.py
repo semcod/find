@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .query import fold
 
-VERSION = "intent-vocabulary/v6"
+VERSION = "intent-vocabulary/v7"
 INTENT_URI = "search://intent/query"
 PIPELINE_STAGES = {"extract", "validate", "generate", "execute"}
 QUERY_FIELDS = {"capability", "project", "org", "input", "output", "effect", "limit", "io", "text", "domain", "stage", "chain", "toolchain", "rerank"}
@@ -134,6 +134,16 @@ VOCABULARY = {
             r"\b(llm|agent\w*|service\w*|uslug\w*)\b",
         ],
         "inputs": ["system-environment"], "outputs": ["environment-map"],
+    },
+    "ticket-orchestration": {
+        "label": "Autonomous ticket analysis, backlog prioritization, DAG scheduling and execution orchestration",
+        "stage": "execute",
+        "groups": [
+            r"\b(ticket\w*|backlog\w*|planfile\w*|sprint\w*|kampani\w*|campaign\w*|workstream\w*|task\s+(?:queue|scheduler|orchestr\w*|dispatch\w*|mesh|dag)|kolejk\w*\s+zadan\w*|orkiestracj\w*\s+zadan\w*)\b",
+            r"\b(orchestrat\w*|orkiestr\w*|analy\w*|analiz\w*|priorit\w*|priorytet\w*|rank\w*|graph\w*|graf\w*|dag\w*|dispatch\w*|schedul\w*|harmonogram\w*|automat\w*|autonom\w*|execut\w*|wykon\w*|realiz\w*|manag\w*|zarzadz\w*|queue\w*|kolejk\w*)\b",
+        ],
+        "inputs": ["tickets", "backlog", "planfile"],
+        "outputs": ["execution-plan", "pull-request", "prioritized-backlog"],
     },
 }
 

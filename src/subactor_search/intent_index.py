@@ -115,7 +115,7 @@ def acquire_intents(item, previous_fingerprint=None, snapshot=None):
         for fact in profile['facts']:
             if fact['key'] == 'description':
                 doc = next(d for d in docs if d['path'] == fact['path'])
-                row = projected_description(doc, fact['value'], 'package-description/v1', priority=2)
+                row = projected_description(doc, fact['value'], 'package-description/v1', priority=4)
                 if row:
                     records.append(row)
         if len(records) > 512:
