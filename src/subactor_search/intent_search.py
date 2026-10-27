@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .intent_exemplars import format_exemplars_toon, select_capability_exemplars
 from .intent_query import compile_intent, lexical_terms
 from .query import fold
 from .storage import connect
@@ -448,7 +449,7 @@ def benchmark_intent_retrieval(
     }
 
 
-def search_intents(db_path, text, mode='auto', io=None, rerank=None, rerank_fn=None, limit=None):
+def search_intents(db_path, text, mode='auto', io=None, rerank=None, rerank_fn=None, limit=None, cohort=None):
     start = time.perf_counter()
     query = compile_intent(text, mode)
     if limit is not None:
@@ -698,6 +699,17 @@ def search_intents(db_path, text, mode='auto', io=None, rerank=None, rerank_fn=N
                 ret['mermaid'] = mermaid_result
             if gap_result is not None:
                 ret['gap_diagnosis'] = gap_result
+        if cohort is not None and query.capabilities:
+            ret['exemplar_gap_policy'] = select_capability_exemplars(
+                db_path,
+                query.capabilities[0],
+                cohort,
+                accepted_intent=query.domain or None,
+                input_type=query.input or None,
+                output_type=query.output or None,
+                io=query.io,
+                effect=query.effect or None,
+            )
         return ret
     finally:
         db.close()

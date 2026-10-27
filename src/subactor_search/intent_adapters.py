@@ -18,7 +18,7 @@ from .intent_contracts import project_catalog
 from .indexer import redact
 from .intent_query import VOCABULARY, concepts
 
-VERSION = "intent-adapters/v9"
+VERSION = "intent-adapters/v10"
 MAX_RECORDS = 512
 
 
@@ -242,6 +242,15 @@ def adapt(doc):
             mappings = data.get("mappings", [])
             item["mappings"] = [{k: v[k] for k in ("standard", "version", "relation", "uri")
                                  if isinstance(v.get(k), str)} for v in mappings[:30] if isinstance(v, dict)] if isinstance(mappings, list) else []
+            platform = semantics.get("platform") or data.get("platform")
+            if isinstance(platform, str) and platform.strip():
+                item["platform"] = platform.strip()[:100]
+            lic = data.get("license")
+            if isinstance(lic, str) and lic.strip():
+                item["license"] = lic.strip()[:100]
+            divergences = strings(data.get("intentionalDivergences") or data.get("intentional_divergences"))
+            if divergences:
+                item["intentional_divergences"] = divergences
             records.append(item)
     elif basename == "manifest.json" or path in (".governance/manifest.json", "manifest.json"):
         if isinstance(data, dict):
@@ -255,11 +264,14 @@ def adapt(doc):
                 if item:
                     records.append(item)
             return records, quality, gaps
-    elif basename.startswith("intract-"):
-        # The canonical CLI scan rows intentionally have no I/O/effect fields.
-        if not isinstance(data, list):
+    elif basename.startswith("intract-") or (isinstance(data, dict) and data.get("schema") == "intract.scan/v1"):
+        is_envelope = isinstance(data, dict) and data.get("schema") == "intract.scan/v1"
+        rows = data.get("records") if is_envelope else data
+        if not isinstance(rows, list):
             return [], [], [path + ":expected_intract_scan_rows"]
-        for i, row in enumerate(data[:MAX_RECORDS]):
+        envelope_version = str(data.get("version", "1.0.0"))[:64] if is_envelope else "0.1.0"
+        selector_prefix = "/records" if is_envelope else ""
+        for i, row in enumerate(rows[:MAX_RECORDS]):
             if not isinstance(row, dict) or not all(isinstance(row.get(k), str) for k in ("file", "intent", "scope")):
                 gaps.append(path + ":invalid_intract_row")
                 continue
@@ -267,12 +279,89 @@ def adapt(doc):
             if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,99}", key):
                 gaps.append(path + ":invalid_intract_intent")
                 continue
-            records.append(record(doc, key, source_schema="intract.scan", selector=f"/{i}",
-                                  capabilities=[key], domain=str(row.get("domain", ""))[:200], priority=5,
-                                  target={"reported_file": row["file"][:300], "reported_line": row.get("line"),
-                                          "source_verified": False}))
-        if len(data) > MAX_RECORDS:
+            row_basis = row.get("basis") if row.get("basis") in ("declared", "inferred") else "declared"
+            raw_inputs = strings(row.get("inputs"))
+            raw_outputs = strings(row.get("outputs"))
+            decl_inputs = raw_inputs if row_basis == "declared" else []
+            decl_outputs = raw_outputs if row_basis == "declared" else []
+            binding = row.get("source_binding") if isinstance(row.get("source_binding"), dict) else {}
+            binding_status = binding.get("status") if binding.get("status") in ("verified", "stale", "missing", "unknown") else "unknown"
+            source_verified = bool(binding.get("verified") is True or binding_status == "verified")
+            item = record(
+                doc,
+                key,
+                source_schema="intract.scan/v1" if is_envelope else "intract.scan",
+                selector=f"{selector_prefix}/{i}",
+                capabilities=[key],
+                inputs=decl_inputs,
+                outputs=decl_outputs,
+                effects=strings(row.get("effects")),
+                domain=str(row.get("domain", ""))[:200],
+                priority=5,
+                target={
+                    "reported_file": row["file"][:300],
+                    "reported_line": row.get("line"),
+                    "symbol": str(row.get("name", ""))[:200] if isinstance(row.get("name"), str) else None,
+                    "symbol_id": str(row.get("symbol_id", ""))[:128] if isinstance(row.get("symbol_id"), str) else None,
+                    "source_verified": source_verified,
+                    "binding_status": binding_status,
+                },
+            )
+            item["basis"] = row_basis
+            if row_basis == "inferred":
+                item["inferred_inputs"] = raw_inputs
+                item["inferred_outputs"] = raw_outputs
+            item["forbidden"] = strings(row.get("forbidden"))
+            item["preconditions"] = strings(row.get("preconditions"))
+            item["validators"] = strings(row.get("validators"))
+            if isinstance(row.get("contract_hash"), str):
+                item["contract_hash"] = row["contract_hash"][:128]
+            if isinstance(row.get("source_hash"), str):
+                item["source_hash"] = row["source_hash"][:128]
+            item["analyzer_version"] = f"intract.scan/{envelope_version}"
+            for extra_key in ("platform", "license", "behavioral_tests", "runtime_verification", "original_requirement"):
+                if isinstance(row.get(extra_key), str) and row[extra_key].strip():
+                    item[extra_key] = row[extra_key].strip()[:200]
+            if row.get("verified_runtime") is True or row.get("runtime_verification") == "verified":
+                item["verified_runtime"] = True
+            if row.get("intentional_divergence") is True:
+                item["intentional_divergences"] = [key]
+            records.append(item)
+        if len(rows) > MAX_RECORDS:
             gaps.append(path + ":record_limit")
+    elif isinstance(data, dict) and data.get("schema") == "redup.intent-duplication/v1":
+        groups = data.get("groups", [])
+        if isinstance(groups, list):
+            for i, grp in enumerate(groups[:MAX_RECORDS]):
+                if not isinstance(grp, dict):
+                    continue
+                cap = str(grp.get("capability") or grp.get("intent") or "")[:100]
+                classification = str(grp.get("classification") or "")[:64]
+                quality.append({
+                    "repository": str(grp.get("repository", "*")),
+                    "head_sha": grp.get("head_sha"),
+                    "outcome": classification or "intent_duplication_observation",
+                    "capability": cap,
+                    "intentional_divergence": bool(grp.get("intentional_divergence") or classification == "intentional_divergence"),
+                    "authority": "advisory_only",
+                    "evidence": evidence(doc, f"/groups/{i}"),
+                })
+    elif isinstance(data, dict) and data.get("schemaVersion") == "t2c.capability-comparison/v1":
+        pairs = data.get("pairs", [])
+        if isinstance(pairs, list):
+            for i, pair in enumerate(pairs[:MAX_RECORDS]):
+                if not isinstance(pair, dict):
+                    continue
+                cap = str(pair.get("capability") or "")[:100]
+                quality.append({
+                    "repository": str(pair.get("rightRepository") or pair.get("leftRepository") or "*"),
+                    "head_sha": (pair.get("rightProvenance") or {}).get("revision"),
+                    "outcome": str(pair.get("compatibility") or "unknown"),
+                    "capability": cap,
+                    "intentional_divergence": bool(pair.get("preservedIntentionalDivergence")),
+                    "authority": "advisory_only",
+                    "evidence": evidence(doc, f"/pairs/{i}"),
+                })
     elif isinstance(data, dict) and data.get("schema") == "reflex.analysis/v1":
         events = data.get("events", [])
         if not isinstance(events, list):
