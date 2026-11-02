@@ -7,7 +7,11 @@ shared subactor/subllm SDK.
 
 from __future__ import annotations
 
+import json
 import logging
+import sys
+import urllib.request
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -15,9 +19,35 @@ logger = logging.getLogger(__name__)
 DEFAULT_DECISION_MODEL = "d1:3b"
 MAX_DECISION_CANDIDATES = 64
 
+SUBLLM_CANDIDATE_PATHS = [
+    Path.home() / "github" / "subactor" / "subllm" / "src",
+    Path(__file__).resolve().parent.parent.parent.parent / "subactor" / "subllm" / "src",
+]
+
 
 class DecisionUnavailableError(RuntimeError):
     """Raised when local decision inference is unreachable, times out, or fails validation."""
+
+
+def _try_import_subllm():
+    """Attempt to import subllm.decisions, discovering workspace source tree if necessary."""
+    try:
+        import subllm.decisions  # type: ignore
+        return subllm.decisions
+    except ImportError:
+        pass
+
+    for candidate in SUBLLM_CANDIDATE_PATHS:
+        if candidate.exists() and (candidate / "subllm").exists():
+            candidate_str = str(candidate)
+            if candidate_str not in sys.path:
+                sys.path.insert(0, candidate_str)
+            try:
+                import subllm.decisions  # type: ignore
+                return subllm.decisions
+            except ImportError:
+                continue
+    return None
 
 
 def format_candidate_criteria(
@@ -69,6 +99,31 @@ def build_choice_question(
     }
 
 
+def _direct_loopback_decide(
+    query_str: str,
+    questions: dict[str, Any],
+    model: str = DEFAULT_DECISION_MODEL,
+    base_url: str | None = None,
+    timeout_s: float = 15.0,
+) -> dict[str, Any]:
+    """Direct stdlib loopback inference against Ollama /v1/systemone."""
+    url = f"{base_url.rstrip('/') if base_url else 'http://127.0.0.1:11434'}/v1/systemone"
+    payload = {
+        "model": model,
+        "state": {"query": query_str, "context": "semcod-search"},
+        "questions": questions,
+        "keep_alive": 90,
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 def d1_reranker(
     query_str: str,
     candidate_payloads: list[dict[str, Any]],
@@ -91,22 +146,35 @@ def d1_reranker(
 
     questions = build_choice_question(query_str, candidate_payloads)
 
-    try:
-        from subllm.decisions import decide, resolve_decision_model
+    subllm_dec = _try_import_subllm()
+    raw = None
+    if subllm_dec is not None:
+        try:
+            resolved_model = subllm_dec.resolve_decision_model(model)
+            raw = subllm_dec.decide(
+                state={"query": query_str, "context": "semcod-search"},
+                questions=questions,
+                model=resolved_model,
+                base_url=base_url,
+                timeout_seconds=timeout_s,
+                application="semcod-search",
+                function="candidate-reranking",
+            )
+        except Exception as exc:
+            logger.debug("subllm.decide failed, attempting direct loopback fallback: %s", exc)
 
-        resolved_model = resolve_decision_model(model)
-        raw = decide(
-            state={"query": query_str, "context": "semcod-search"},
-            questions=questions,
-            model=resolved_model,
-            base_url=base_url,
-            timeout_seconds=timeout_s,
-            application="semcod-search",
-            function="candidate-reranking",
-        )
-    except Exception as exc:
-        logger.debug("Local D1 decision inference failed: %s", exc)
-        raise DecisionUnavailableError(f"d1 decision inference failed: {exc}") from exc
+    if raw is None:
+        try:
+            raw = _direct_loopback_decide(
+                query_str=query_str,
+                questions=questions,
+                model=model,
+                base_url=base_url,
+                timeout_s=timeout_s,
+            )
+        except Exception as exc:
+            logger.debug("Direct loopback decision failed: %s", exc)
+            raise DecisionUnavailableError(f"d1 decision inference failed: {exc}") from exc
 
     answers = raw.get("answers", {}) if isinstance(raw, dict) else {}
     choice_ans = answers.get("candidate_choice", {}) if isinstance(answers, dict) else {}

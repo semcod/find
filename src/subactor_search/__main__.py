@@ -2,12 +2,15 @@
 
 import argparse
 import json
+import logging
 import statistics
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+logger = logging.getLogger(__name__)
 
 from .intent_index import index_intents
 from .intent_query import intent_schema

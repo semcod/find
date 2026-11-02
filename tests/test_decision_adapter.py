@@ -106,7 +106,8 @@ class TestDecisionAdapter(unittest.TestCase):
         self.assertEqual(len(validated), 2)
 
     @patch("subllm.decisions.decide", side_effect=RuntimeError("connection refused"))
-    def test_d1_reranker_error_and_hybrid_fallback(self, mock_decide):
+    @patch("subactor_search.decision_adapter._direct_loopback_decide", side_effect=RuntimeError("connection refused"))
+    def test_d1_reranker_error_and_hybrid_fallback(self, mock_direct, mock_decide):
         cands = [
             {"id": "c1", "project": "p1", "hybrid_score": 0.72, "match": {}},
             {"id": "c2", "project": "p2", "hybrid_score": 0.45, "match": {}},
@@ -171,6 +172,27 @@ class TestDecisionAdapter(unittest.TestCase):
             funcs = res["modules"][0]["functions"]
             self.assertEqual(len(funcs), 1)
             self.assertEqual(funcs[0]["name"], "scan_tokens")
+
+    @patch("subactor_search.decision_adapter._try_import_subllm", return_value=None)
+    @patch("subactor_search.decision_adapter._direct_loopback_decide")
+    def test_d1_reranker_direct_loopback_fallback(self, mock_direct, mock_subllm):
+        mock_direct.return_value = {
+            "model": "d1:3b",
+            "answers": {
+                "candidate_choice": {
+                    "type": "choice",
+                    "choice": "c1",
+                    "probabilities": {"c1": 0.88, "c2": 0.12},
+                    "confidence": 0.76,
+                }
+            },
+        }
+        cands = [{"id": "c1", "description": "tool1"}, {"id": "c2", "description": "tool2"}]
+        res = d1_reranker("find tool1", cands, model="d1:3b")
+        self.assertEqual(len(res), 2)
+        self.assertEqual(res[0]["id"], "c1")
+        self.assertEqual(res[0]["score"], 0.88)
+        self.assertTrue(mock_direct.called)
 
     def test_live_d1_inference_if_available(self):
         """Integration test with local Ollama d1:3b if accessible."""
