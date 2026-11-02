@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -204,6 +205,109 @@ def format_code_intents_toon(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def extract_from_function_toon(toon_path: Path, max_modules: int = 32, max_functions: int = 128) -> dict[str, Any] | None:
+    """Extract code intents from a code2logic function.toon file."""
+    try:
+        text = Path(toon_path).read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return None
+    modules = []
+    cur_mod = None
+    cur_funcs: list[dict[str, Any]] = []
+    total_funcs = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.endswith(".py:") or (stripped.endswith(":") and ".py" in stripped):
+            if cur_mod and cur_funcs:
+                modules.append({"path": cur_mod, "functions": cur_funcs[:max_functions]})
+                total_funcs += len(cur_funcs)
+                if len(modules) >= max_modules or total_funcs >= max_functions:
+                    break
+            cur_mod = stripped.rstrip(":")
+            cur_funcs = []
+        elif cur_mod and re.match(r"^\s*\d+,", line):
+            m = re.match(r"^\s*(\d+),\s*\"?([^\",]+)\"?,\s*(.*)$", line)
+            if m:
+                lineno = int(m.group(1))
+                name = m.group(2).strip().split()[0]
+                sig = m.group(3).strip()
+                role = _classify_cqrs_role(name, sig, [])
+                side_effects = _detect_side_effects([name, sig])
+                cur_funcs.append({
+                    "name": name,
+                    "role": role,
+                    "docstring": sig,
+                    "calls": [],
+                    "side_effects": side_effects,
+                    "is_async": name.startswith("~") or "async" in sig.lower(),
+                    "line": lineno,
+                })
+    if cur_mod and cur_funcs and len(modules) < max_modules and total_funcs < max_functions:
+        modules.append({"path": cur_mod, "functions": cur_funcs[:max_functions]})
+
+    if not modules:
+        return None
+    return {
+        "system": {"type": "code2schema", "version": "0.1", "source": "function.toon"},
+        "modules": modules,
+    }
+
+
+def extract_from_map_toon(map_path: Path, max_modules: int = 32, max_functions: int = 128) -> dict[str, Any] | None:
+    """Extract code intents from a code2llm map.toon.yaml file."""
+    try:
+        text = Path(map_path).read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return None
+    modules = []
+    in_details = False
+    cur_mod = None
+    cur_funcs: list[dict[str, Any]] = []
+    total_funcs = 0
+    for line in text.splitlines():
+        if line.strip() == "D:":
+            in_details = True
+            continue
+        if not in_details:
+            continue
+        if line.startswith("  ") and not line.startswith("    ") and line.strip().endswith(".py:"):
+            if cur_mod and cur_funcs:
+                modules.append({"path": cur_mod, "functions": cur_funcs[:max_functions]})
+                total_funcs += len(cur_funcs)
+                if len(modules) >= max_modules or total_funcs >= max_functions:
+                    break
+            cur_mod = line.strip().rstrip(":")
+            cur_funcs = []
+        elif cur_mod and line.startswith("    ") and "(" in line:
+            stripped = line.strip()
+            if stripped.startswith("e:"):
+                continue
+            name_part, _, sig = stripped.partition("(")
+            name = name_part.strip().split(".")[-1].split(":")[0].strip()
+            if not name or not name.isidentifier():
+                continue
+            role = _classify_cqrs_role(name, sig, [])
+            side_effects = _detect_side_effects([name, sig])
+            cur_funcs.append({
+                "name": name,
+                "role": role,
+                "docstring": f"({sig}",
+                "calls": [],
+                "side_effects": side_effects,
+                "is_async": name.startswith("~") or "async" in sig.lower(),
+                "line": 1,
+            })
+    if cur_mod and cur_funcs and len(modules) < max_modules and total_funcs < max_functions:
+        modules.append({"path": cur_mod, "functions": cur_funcs[:max_functions]})
+
+    if not modules:
+        return None
+    return {
+        "system": {"type": "code2schema", "version": "0.1", "source": "map.toon.yaml"},
+        "modules": modules,
+    }
+
+
 def extract_project_code_intents(repo_root: Path, max_modules: int = 32, max_functions: int = 128) -> dict[str, Any] | None:
     """Extract code intents from a repository using code2schema or AST fallback.
     
@@ -216,6 +320,24 @@ def extract_project_code_intents(repo_root: Path, max_modules: int = 32, max_fun
     repo_root = Path(repo_root)
     if not repo_root.exists():
         return None
+
+    if repo_root.is_file():
+        if repo_root.name.endswith(".toon") or repo_root.name == "function.toon":
+            return extract_from_function_toon(repo_root, max_modules=max_modules, max_functions=max_functions)
+        if repo_root.name.endswith(".toon.yaml") or repo_root.name == "map.toon.yaml":
+            return extract_from_map_toon(repo_root, max_modules=max_modules, max_functions=max_functions)
+
+    if repo_root.is_dir():
+        func_toon = repo_root / "function.toon"
+        if func_toon.is_file():
+            res = extract_from_function_toon(func_toon, max_modules=max_modules, max_functions=max_functions)
+            if res and res.get("modules"):
+                return res
+        map_toon = repo_root / "map.toon.yaml"
+        if map_toon.is_file():
+            res = extract_from_map_toon(map_toon, max_modules=max_modules, max_functions=max_functions)
+            if res and res.get("modules"):
+                return res
 
     py_files = _collect_py_files(repo_root, max_files=max_modules * 2)
     if not py_files:
