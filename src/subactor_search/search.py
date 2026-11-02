@@ -65,7 +65,7 @@ def _get_project_ids(db, db_path, max_age_seconds: float = 30.0) -> list[str]:
     return ids
 
 
-def ask(db_path, text, mode="auto", timeout=12, limit=None):
+def ask(db_path, text, mode="auto", timeout=12, limit=None, resolve_lifecycle=False):
     started = time.perf_counter()
     deadline = started + min(12, max(0.01, timeout))
     db = connect(db_path)
@@ -179,12 +179,31 @@ def ask(db_path, text, mode="auto", timeout=12, limit=None):
             rows = db.execute(sql, docs_params + [query.limit]).fetchall()
         evidence = []
         for i, row in enumerate(rows, 1):
-            evidence.append({"id": i, "project": row["project"], "path": row["path"],
-                             "kind": row["kind"], "line_start": row["start_line"], "line_end": row["end_line"],
-                             "sha256": row["digest"], "head_at_index": row["head"],
-                             "indexed_at": row["indexed_at"], "excerpt": row["excerpt"],
-                             "local_path": str(Path(row["project_path"]) / row["path"]),
-                             "uri": "source://"+ row["project"] + "/" + row["path"] + "#sha256=" + row["digest"]})
+            ev_item = {
+                "id": i,
+                "project": row["project"],
+                "path": row["path"],
+                "kind": row["kind"],
+                "line_start": row["start_line"],
+                "line_end": row["end_line"],
+                "sha256": row["digest"],
+                "head_at_index": row["head"],
+                "indexed_at": row["indexed_at"],
+                "excerpt": row["excerpt"],
+                "local_path": str(Path(row["project_path"]) / row["path"]),
+                "uri": "source://" + row["project"] + "/" + row["path"] + "#sha256=" + row["digest"],
+            }
+            if resolve_lifecycle and row["kind"] == "task":
+                from .task_lifecycle import resolve_task_lifecycle
+
+                ev_item["lifecycle"] = resolve_task_lifecycle(
+                    repo_path=Path(row["project_path"]),
+                    project_id=row["project"],
+                    ticket_path=row["path"],
+                    content=row["body"] if "body" in row.keys() else row.get("excerpt", ""),
+                    head_sha=row["head"],
+                )
+            evidence.append(ev_item)
         # Return metadata for actual matches on a fleet query, not unrelated first alphabetic projects.
         if evidence:
             hit_ids = list(dict.fromkeys(e["project"] for e in evidence))
@@ -196,15 +215,22 @@ def ask(db_path, text, mode="auto", timeout=12, limit=None):
             lines.append("Brak pasujących dowodów w indeksie. To nie dowodzi braku funkcji w projekcie.")
         else:
             for e in evidence:
-                lines.append(f'[{e["id"]}] {e["project"]} — {e["path"]}:{e["line_start"]}\n{e["excerpt"]}')
+                prefix = f'[{e["id"]}] {e["project"]} — {e["path"]}:{e["line_start"]}'
+                if "lifecycle" in e and isinstance(e["lifecycle"], dict):
+                    lc = e["lifecycle"]
+                    prefix += f' (declared: {lc.get("declared_status")}, observed: {lc.get("observed_lifecycle")})'
+                lines.append(f'{prefix}\n{e["excerpt"]}')
+        limitations = [
+            "Odpowiedź pochodzi z ograniczonego snapshotu plików.",
+            "Status zadań rozdziela deklarację od zaobserwowanego cyklu życia; terminalne kwity i rezerwacje są weryfikowane bez modyfikacji Planfile.",
+            "Deklaracje dokumentacji i konfiguracji nie potwierdzają działania runtime.",
+            "NL v1 to jawne reguły i słownik PL/EN, bez modelu generatywnego.",
+        ]
         return {"schema": "subactor.search/answer/v1", "status": "ok" if evidence else "no_evidence",
                 "answer": "\n\n".join(lines), "answer_type": "extractive", "query": query.to_dict(),
                 "dsl": query.dsl(), "projects": records, "evidence": evidence,
                 "elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
-                "limitations": ["Odpowiedź pochodzi z ograniczonego snapshotu plików.",
-                                "Status ticketu jest deklaracją lokalnego checkoutu; nie sprawdzono terminalnych receipts ani innych worktrees.",
-                                "Deklaracje dokumentacji i konfiguracji nie potwierdzają działania runtime.",
-                                "NL v1 to jawne reguły i słownik PL/EN, bez modelu generatywnego."]}
+                "limitations": limitations}
     except sqlite3.OperationalError as exc:
         if "interrupted" in str(exc):
             raise ValueError("Przekroczono budżet zapytania; zawęź project: lub org:.") from exc
