@@ -291,6 +291,8 @@ def main(argv=None):
     intent.add_argument("--mode", choices=["auto", "dsl", "nl"], default="auto")
     intent.add_argument("--io", choices=["declared", "inferred"], help="Filter by declared-only or allow inferred I/O")
     intent.add_argument("--rerank", action="store_true", help="Enable bounded LLM reranking for candidate ordering")
+    intent.add_argument("--model", default=None, help="Model checkpoint for decision reranking (e.g. d1:3b)")
+    intent.add_argument("--reranker", choices=["none", "d1", "d1:3b", "liquid", "system-one"], default=None, help="Reranker backend")
     intent.add_argument("--limit", type=int, default=None, help="Max results (1..50)")
     intent.add_argument("--json", action="store_true")
     intent.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
@@ -346,6 +348,9 @@ def main(argv=None):
     extract_cmd.add_argument("path", type=Path, help="Path to repository or Python source tree")
     extract_cmd.add_argument("--role", choices=["command", "query", "orchestrator"], help="Filter by CQRS role")
     extract_cmd.add_argument("--stage", choices=["extract", "validate", "generate", "execute"], help="Filter by pipeline stage")
+    extract_cmd.add_argument("--query", "-q", help="Optional intent query to score and rank extracted functions")
+    extract_cmd.add_argument("--rerank", action="store_true", help="Rerank extracted functions using Liquid D1 decision adapter")
+    extract_cmd.add_argument("--model", default="d1:3b", help="Model name for decision reranking (default: d1:3b)")
     extract_cmd.add_argument("--json", action="store_true")
     extract_cmd.add_argument("--toon", action="store_true")
     commands.add_parser("mcp", help="Run the read-only MCP stdio server")
@@ -372,7 +377,13 @@ def main(argv=None):
         elif args.command == "intent-schema":
             result = intent_schema()
         elif args.command == "intent":
-            result = search_intents(args.db, args.query, args.mode, io=args.io, rerank=args.rerank, limit=args.limit)
+            rerank_fn = None
+            req_model = getattr(args, "model", None)
+            if getattr(args, "reranker", None) in ("d1", "d1:3b", "liquid", "system-one"):
+                from .decision_adapter import d1_reranker
+                rerank_fn = d1_reranker
+                req_model = req_model or "d1:3b"
+            result = search_intents(args.db, args.query, args.mode, io=args.io, rerank=args.rerank, rerank_fn=rerank_fn, limit=args.limit, **({"model": req_model} if req_model else {}))
             if args.toon:
                 print(format_intent_toon(result))
                 return 0
@@ -517,6 +528,31 @@ def main(argv=None):
             stage_filter = getattr(args, "stage", None)
             if role_filter or stage_filter:
                 records = filter_code_intents(records, role=role_filter, stage=stage_filter)
+            user_q = getattr(args, "query", None)
+            if getattr(args, "rerank", False) and user_q and records:
+                try:
+                    from .decision_adapter import d1_reranker
+                    cands = [
+                        {
+                            "id": f"{r.get('target', {}).get('symbol', 'fn')}-{i}",
+                            "project": str(args.path).rstrip("/").split("/")[-1],
+                            "operation_uri": r.get("target", {}).get("symbol"),
+                            "description": r.get("description"),
+                            "capabilities": r.get("capabilities"),
+                            "_rec": r,
+                        }
+                        for i, r in enumerate(records[:64])
+                    ]
+                    rankings = d1_reranker(user_q, cands, model=getattr(args, "model", "d1:3b") or "d1:3b")
+                    score_map = {rk["id"]: rk for rk in rankings}
+                    for c in cands:
+                        rk = score_map.get(c["id"])
+                        if rk:
+                            c["_rec"]["rerank_score"] = rk["score"]
+                            c["_rec"]["rerank_reason"] = rk["reason"]
+                    records.sort(key=lambda r: r.get("rerank_score", 0.0), reverse=True)
+                except Exception as exc:
+                    logger.debug("Code intent rerank failed: %s", exc)
             result = {
                 "schema": "subactor.search/code-intents/v1",
                 "path": str(args.path),
@@ -539,7 +575,9 @@ def main(argv=None):
                 fpath = target.get("reported_file", "").split("/")[-1]
                 caps = ", ".join(r.get("capabilities", []))
                 print(f"  [{r.get('stage')}] {sym} ({fpath}) -> [{caps}]")
-                if r.get("description"):
+                if r.get("rerank_score") is not None:
+                    print(f"      Ranking LLM: {r['rerank_score']:.4f} - {r.get('rerank_reason', '')}")
+                elif r.get("description"):
                     print(f"      {r['description'][:80]}")
             if len(records) > 20:
                 print(f"  ... i {len(records) - 20} kolejnych intencji")

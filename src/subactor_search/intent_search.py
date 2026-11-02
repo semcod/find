@@ -449,7 +449,7 @@ def benchmark_intent_retrieval(
     }
 
 
-def search_intents(db_path, text, mode='auto', io=None, rerank=None, rerank_fn=None, limit=None, cohort=None):
+def search_intents(db_path, text, mode='auto', io=None, rerank=None, rerank_fn=None, limit=None, cohort=None, model="local-rerank-v1"):
     start = time.perf_counter()
     query = compile_intent(text, mode)
     if limit is not None:
@@ -627,7 +627,7 @@ def search_intents(db_path, text, mode='auto', io=None, rerank=None, rerank_fn=N
         rerank_meta = None
         if use_hybrid:
             if is_rerank:
-                candidate_pool, rerank_meta = rerank_candidates(query.dsl(), candidate_pool, rerank_fn=rerank_fn)
+                candidate_pool, rerank_meta = rerank_candidates(query.dsl(), candidate_pool, rerank_fn=rerank_fn, model=model or "local-rerank-v1")
             else:
                 candidate_pool.sort(key=lambda x: (x.get("hybrid_score", 0.0), x.get("_priority", 0)), reverse=True)
             for c in candidate_pool:
