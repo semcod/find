@@ -427,3 +427,56 @@ def adapt(doc):
         if len(entries) > MAX_RECORDS or (isinstance(stats, dict) and stats.get("truncated")):
             gaps.append(path + ":record_limit")
     return records, quality, sorted(set(gaps))
+
+
+def adapt_code_intents_to_records(schema_ir, repo_name=""):
+    """Convert code2schema SchemaIR dictionary into a list of normalized intent records.
+
+    Each record contains function symbol, CQRS role, docstring/description,
+    inferred capability tags, side effects, stage, and source file location.
+    """
+    if not isinstance(schema_ir, dict):
+        return []
+    modules = schema_ir.get("modules", [])
+    if not isinstance(modules, list):
+        return []
+
+    records = []
+    for module in modules:
+        if not isinstance(module, dict):
+            continue
+        mod_path = str(module.get("path", ""))
+        functions = module.get("functions", [])
+        if not isinstance(functions, list):
+            continue
+        for fn in functions:
+            if not isinstance(fn, dict) or not isinstance(fn.get("name"), str):
+                continue
+            name = fn["name"]
+            raw_role = fn.get("role", "unknown")
+            role = raw_role.value if hasattr(raw_role, "value") else str(raw_role)
+            docstring = fn.get("docstring") or ""
+            desc = docstring if docstring else name
+            ctx = f"{desc} {name.replace('_', ' ')} {mod_path.replace('_', ' ').replace('/', ' ')}".strip()
+            caps = concepts(ctx) + [f"cqrs.{role}"]
+            stage = "execute" if role == "command" else ("validate" if role == "orchestrator" else "extract")
+            effects = [s.value if hasattr(s, "value") else str(s) for s in fn.get("side_effects", [])]
+            records.append({
+                "name": name,
+                "description": desc,
+                "role": role,
+                "stage": stage,
+                "capabilities": caps,
+                "repo": repo_name,
+                "file": mod_path,
+                "line": fn.get("line", 1),
+                "side_effects": effects,
+                "is_async": bool(fn.get("is_async", False)),
+                "calls": fn.get("calls", []),
+            })
+            if len(records) >= MAX_RECORDS:
+                break
+        if len(records) >= MAX_RECORDS:
+            break
+    return records
+

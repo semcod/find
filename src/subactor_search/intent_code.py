@@ -13,6 +13,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .intent_adapters import adapt_code_intents_to_records
+
 logger = logging.getLogger(__name__)
 
 # Search paths for autogrammar/code2schema
