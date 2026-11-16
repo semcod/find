@@ -390,6 +390,33 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(ask(self.db, "text:GENERATED_LOG_MARKER")["status"], "no_evidence")
         self.assertEqual(ask(self.db, "text:NON_PROJECT_MARKER")["status"], "no_evidence")
 
+    def test_non_git_artifacts_and_scratch_dirs_are_skipped_without_blocking_git_repos(self):
+        git_artifacts = self.root / "alpha" / "artifacts"
+        git_artifacts.mkdir()
+        subprocess.run(["git", "init", "-q", str(git_artifacts)], check=True)
+        (git_artifacts / "README.md").write_text("GIT_ARTIFACTS_REPO_MARKER\n")
+        (git_artifacts / "artifacts").mkdir()
+        (git_artifacts / "artifacts/report.md").write_text("TRACKED_ARTIFACTS_DOC_MARKER\n")
+        subprocess.run(["git", "-C", str(git_artifacts), "add", "."], check=True)
+
+        for name in ["artifacts", "scratch"]:
+            scratch_dir = self.root / "beta" / name
+            scratch_dir.mkdir()
+            (scratch_dir / "README.md").write_text("NON_GIT_SCRATCH_MARKER\n")
+
+        nested_artifacts = self.root / "beta" / "other" / "artifacts"
+        nested_artifacts.mkdir()
+        (nested_artifacts / "dump.txt").write_text("NESTED_NON_GIT_ARTIFACTS_MARKER\n")
+
+        result = self.refresh()
+        self.assertFalse(result["failed"])
+        ids = {p["id"] for p in projects(self.db)}
+        self.assertEqual(ids, {"alpha/widget", "beta/other", "alpha/artifacts"})
+        self.assertEqual(ask(self.db, "text:GIT_ARTIFACTS_REPO_MARKER")["status"], "ok")
+        self.assertEqual(ask(self.db, "text:TRACKED_ARTIFACTS_DOC_MARKER")["status"], "ok")
+        self.assertEqual(ask(self.db, "text:NON_GIT_SCRATCH_MARKER")["status"], "no_evidence")
+        self.assertEqual(ask(self.db, "text:NESTED_NON_GIT_ARTIFACTS_MARKER")["status"], "no_evidence")
+
     def test_checkout_provenance_distinguishes_real_linked_worktree(self):
         self.write("project/ticket-001/README.md", "- **Status**: IN_PROGRESS\nCHECKOUT_TASK\n")
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)

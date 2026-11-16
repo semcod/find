@@ -76,6 +76,7 @@ SKIP = {".git", ".worktrees", "worktrees", "preserved-worktrees", "koru-worktree
         "node_modules", "vendor", "venv", ".venv",
         "__pycache__", "dist", "build", "target", "project", ".subactor", ".governance",
         ".idea", ".cache", "backups", "logs", "coverage"}
+NON_GIT_DISCOVERY_SKIP = SKIP | {"artifacts", "scratch"}
 LANGS = {".py": "Python", ".js": "JavaScript", ".mjs": "JavaScript", ".ts": "TypeScript",
          ".tsx": "TypeScript", ".go": "Go", ".rs": "Rust", ".java": "Java", ".php": "PHP",
          ".rb": "Ruby", ".cs": "C#", ".sh": "Shell", ".cpp": "C++"}
@@ -221,7 +222,7 @@ def discover(root, organizations=()):
                 continue
             # Content exclusions are not repository names: logs/worktrees may
             # themselves be Git projects. Acquisition still verifies the marker.
-            if repo.name in SKIP and not declares_git:
+            if repo.name in NON_GIT_DISCOVERY_SKIP and not declares_git:
                 continue
             projects.append((owner.name + "/" + repo.name, repo))
     return root, projects
@@ -242,7 +243,7 @@ def local_files(repo):
     files = []
     for directory, dirs, names in os.walk(repo, followlinks=False):
         rel = Path(directory).relative_to(repo)
-        dirs[:] = sorted(d for d in dirs if d not in SKIP and not d.startswith(".")
+        dirs[:] = sorted(d for d in dirs if d not in NON_GIT_DISCOVERY_SKIP and not d.startswith(".")
                          and not (Path(directory) / d).is_symlink())
         if len(rel.parts) >= 6:
             dirs[:] = []
