@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import tempfile
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from subactor_search.decision_adapter import (
     DecisionUnavailableError,
@@ -74,20 +75,26 @@ class TestDecisionAdapter(unittest.TestCase):
         self.assertEqual(res[0]["score"], 1.0)
         self.assertIn("Single candidate", res[0]["reason"])
 
-    @patch("subllm.decisions.decide")
-    def test_d1_reranker_mocked_success(self, mock_decide):
-        mock_decide.return_value = {
-            "model": "d1:3b",
-            "answers": {
-                "candidate_choice": {
-                    "type": "choice",
-                    "choice": "cand-2",
-                    "probabilities": {"cand-1": 0.15, "cand-2": 0.85},
-                    "confidence": 0.70,
-                }
-            },
-            "usage": {"input_tokens": 42, "output_tokens": 0},
-        }
+    @patch("subactor_search.decision_adapter._try_import_subllm")
+    def test_d1_reranker_mocked_success(self, mock_import_subllm):
+        mock_decide = MagicMock(
+            return_value={
+                "model": "d1:3b",
+                "answers": {
+                    "candidate_choice": {
+                        "type": "choice",
+                        "choice": "cand-2",
+                        "probabilities": {"cand-1": 0.15, "cand-2": 0.85},
+                        "confidence": 0.70,
+                    }
+                },
+                "usage": {"input_tokens": 42, "output_tokens": 0},
+            }
+        )
+        mock_import_subllm.return_value = SimpleNamespace(
+            resolve_decision_model=lambda m: m,
+            decide=mock_decide,
+        )
 
         cands = [
             {"id": "cand-1", "project": "p1", "description": "d1"},
@@ -105,9 +112,13 @@ class TestDecisionAdapter(unittest.TestCase):
         validated = validate_rerank_output(rankings, valid_ids)
         self.assertEqual(len(validated), 2)
 
-    @patch("subllm.decisions.decide", side_effect=RuntimeError("connection refused"))
+    @patch("subactor_search.decision_adapter._try_import_subllm")
     @patch("subactor_search.decision_adapter._direct_loopback_decide", side_effect=RuntimeError("connection refused"))
-    def test_d1_reranker_error_and_hybrid_fallback(self, mock_direct, mock_decide):
+    def test_d1_reranker_error_and_hybrid_fallback(self, mock_direct, mock_import_subllm):
+        mock_import_subllm.return_value = SimpleNamespace(
+            resolve_decision_model=lambda m: m,
+            decide=MagicMock(side_effect=RuntimeError("connection refused")),
+        )
         cands = [
             {"id": "c1", "project": "p1", "hybrid_score": 0.72, "match": {}},
             {"id": "c2", "project": "p2", "hybrid_score": 0.45, "match": {}},
