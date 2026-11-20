@@ -710,6 +710,12 @@ def search_intents(db_path, text, mode='auto', io=None, rerank=None, rerank_fn=N
                 io=query.io,
                 effect=query.effect or None,
             )
+        try:
+            from .urtlog_bridge import maybe_emit_intent_search
+
+            maybe_emit_intent_search(ret)
+        except Exception:
+            pass
         return ret
     finally:
         db.close()
