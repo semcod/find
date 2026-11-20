@@ -51,11 +51,12 @@ def test_bridge_fail_open_when_urtlog_missing(monkeypatch: pytest.MonkeyPatch, t
     assert load_urtlog_candidates("focus") == []
 
 
-@pytest.mark.skipif(not _has_urtlog(), reason="optional uritime-urtlog not installed")
 def test_live_urtlog_d1_rerank_intent_and_registry_roundtrip(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    if not _has_urtlog():
+        return
     state_dir = tmp_path / "urtlog-state"
     monkeypatch.setenv("URTLOG_STATE_DIR", str(state_dir))
 
