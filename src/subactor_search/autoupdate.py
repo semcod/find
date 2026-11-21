@@ -96,8 +96,18 @@ except Exception:
         pass
 
 
+def _search_distribution_name() -> str:
+    """Identify the search distribution when the unrelated Dune package also uses 'find'."""
+    try:
+        scripts = metadata.distribution("find").entry_points.select(group="console_scripts")
+    except metadata.PackageNotFoundError:
+        return "subactor-search"
+    search_targets = {"subactor_search.__main__:main", "find.__main__:main"}
+    return "find" if any(script.value in search_targets for script in scripts) else "subactor-search"
+
+
 def check_for_updates(
-    pkg_name: str,
+    pkg_name: str | None = None,
     ttl_seconds: int = 86400,  # 24 hours
 ) -> None:
     """Non-blocking check for package updates.
@@ -109,6 +119,8 @@ def check_for_updates(
     if os.environ.get("CI") or os.environ.get("NO_AUTOUPDATE"):
         return
 
+    if pkg_name is None:
+        pkg_name = _search_distribution_name()
     try:
         current_version = metadata.version(pkg_name)
     except Exception:
