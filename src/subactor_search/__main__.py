@@ -263,14 +263,14 @@ def benchmark(db_path, rounds=5):
             "samples": outcomes}
 
 
-def main(argv=None):
+def main(argv=None, *, prog="subactor-search"):
     try:
         from .autoupdate import check_for_updates
-        check_for_updates("subactor-search")
+        check_for_updates()
     except Exception:
         pass
 
-    parser = argparse.ArgumentParser(prog="subactor-search")
+    parser = argparse.ArgumentParser(prog=prog)
     parser.add_argument("--db", type=Path, default=default_db())
     commands = parser.add_subparsers(dest="command", required=True)
     index = commands.add_parser("index", help="Build/refresh the local fleet snapshot")
