@@ -195,4 +195,18 @@ def d1_reranker(
             "reason": reason[:280],
         })
 
+    try:
+        from .urtlog_bridge import maybe_emit_d1_rerank
+
+        maybe_emit_d1_rerank(
+            query_str=query_str,
+            candidate_payloads=candidate_payloads,
+            rankings=rankings,
+            model=model,
+            best_id=str(best_id) if best_id else None,
+            confidence=conf,
+        )
+    except Exception:
+        pass
+
     return rankings

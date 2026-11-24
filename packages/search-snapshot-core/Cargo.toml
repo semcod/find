@@ -10,9 +10,9 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 gix = { version = "=0.87.1", default-features = false, features = ["basic", "max-performance-safe", "sha1", "sha256"] }
-ignore = "=0.4.33"
+ignore = "=0.4.34"
 pyo3 = { version = "=0.22.6", features = ["extension-module"] }
-regex = "=1.11.2"
+regex = "=1.13.2"
 
 [dev-dependencies]
 tempfile = "=3.27.0"
