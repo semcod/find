@@ -284,6 +284,23 @@ def maybe_emit_intent_search(
         return {"emitted": False, "reason": f"emit_failed:{type(exc).__name__}"}
 
 
+def _is_expired(expires_at: Any, now: datetime) -> bool:
+    if expires_at is None:
+        return False
+    text = str(expires_at).strip()
+    if not text:
+        return False
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return True
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc) <= now
+
+
 def load_urtlog_candidates(
     query_str: str = "",
     *,
@@ -302,17 +319,25 @@ def load_urtlog_candidates(
 
     try:
         ctx = _default_ctx(mod)
+        # urtlog >= 0.4.0 excludes kind='uri' rows when only_available=True;
+        # query with only_available=False for uri/None and filter observed:/expired locally.
+        only_avail = kind not in {None, "uri"}
         with mod.UrtClient(target_dir, source="subactor-search", repository="semcod/search") as client:
             rows = client.registry.search(
                 ctx,
                 kind=kind,
                 system=system,
-                only_available=True,
+                only_available=only_avail,
                 text=query_str or None,
                 limit=max(1, min(int(limit), 64)),
             )
+        now = datetime.now(timezone.utc)
         candidates: list[dict[str, Any]] = []
         for row in rows:
+            if row.get("kind") == "uri" and str(row.get("entry_id") or "").startswith("observed:"):
+                continue
+            if _is_expired(row.get("expires_at"), now):
+                continue
             address = str(row.get("address") or "")
             if not address:
                 continue
