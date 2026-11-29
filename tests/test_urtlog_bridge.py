@@ -140,3 +140,53 @@ def test_live_urtlog_d1_rerank_intent_and_registry_roundtrip(
     assert len(d1_rows) >= 1
     assert len(intent_rows) >= 1
     assert d1_rows[0]["repository"] == "semcod/search"
+
+
+def test_load_urtlog_candidates_filters_observed_and_expired(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    if not _has_urtlog():
+        return
+    state_dir = tmp_path / "urtlog-filter"
+    monkeypatch.setenv("URTLOG_STATE_DIR", str(state_dir))
+    urtlog_mod = importlib.import_module("urtlog")
+
+    with urtlog_mod.UrtClient(state_dir, source="subactor-search", repository="semcod/search") as client:
+        client.registry.upsert(
+            urtlog_mod.RegistryEntry(
+                entry_id="heyasa:valid:op",
+                kind="uri",
+                address="willcore://willmux/windows/valid.op",
+                owner="heyasa/willcore",
+                system="willcore",
+                description="Valid window operation",
+                triggers=("window",),
+            )
+        )
+        client.registry.upsert(
+            urtlog_mod.RegistryEntry(
+                entry_id="observed:heyasa:passive",
+                kind="uri",
+                address="willcore://willmux/windows/observed.op",
+                owner="heyasa/willcore",
+                system="willcore",
+                description="Observed passive window operation",
+                triggers=("window",),
+            )
+        )
+        client.registry.upsert(
+            urtlog_mod.RegistryEntry(
+                entry_id="heyasa:expired:op",
+                kind="uri",
+                address="willcore://willmux/windows/expired.op",
+                owner="heyasa/willcore",
+                system="willcore",
+                description="Expired window operation",
+                triggers=("window",),
+                expires_at="2000-01-01T00:00:00Z",
+            )
+        )
+
+    loaded = load_urtlog_candidates("window")
+    assert [c["operation_uri"] for c in loaded] == ["willcore://willmux/windows/valid.op"]
