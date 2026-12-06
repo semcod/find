@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .query import fold
 
-VERSION = "intent-vocabulary/v7"
+VERSION = "intent-vocabulary/v8"
 INTENT_URI = "search://intent/query"
 PIPELINE_STAGES = {"extract", "validate", "generate", "execute"}
 QUERY_FIELDS = {"capability", "project", "org", "input", "output", "effect", "limit", "io", "text", "domain", "stage", "chain", "toolchain", "rerank"}
@@ -144,6 +144,16 @@ VOCABULARY = {
         ],
         "inputs": ["tickets", "backlog", "planfile"],
         "outputs": ["execution-plan", "pull-request", "prioritized-backlog"],
+    },
+    "git-forge-sync": {
+        "label": "Multi-forge Git repository, issue, pull-request and Planfile synchronization",
+        "stage": "execute",
+        "groups": [
+            r"\b(git\w*|github|gitlab|gitea|forgejo|bitbucket|onedev|forge\w*|multigit|dvcs|repositor\w*|repozytor\w*)\b",
+            r"\b(sync\w*|synchroniz\w*|mirror\w*|federat\w*|multi-?(?:repo|git|forge|account)|clone\w*|migrat\w*|migrac\w*|orchestrat\w*|orkiestr\w*|planfile\w*|issue\w*|pull[- ]?request\w*|merge[- ]?request\w*)\b",
+        ],
+        "inputs": ["git-repository", "planfile", "forge-credentials"],
+        "outputs": ["synchronized-repository", "forge-issues", "pull-request"],
     },
 }
 

@@ -18,6 +18,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .storage import connect
 
@@ -70,7 +71,7 @@ _snapshot_core = _load_snapshot_core()
 
 # Bump whenever acquisition, redaction, profile extraction or chunking changes:
 # the fingerprint now identifies projection inputs, not the derived profile.
-VERSION = "indexer/v4"
+VERSION = "indexer/v5"
 SKIP = {".git", ".worktrees", "worktrees", "preserved-worktrees", "koru-worktrees", "koru-audits",
         "code2llm_output", "docs-generated", "comparison_output", "2025", "2026",
         "node_modules", "vendor", "venv", ".venv",
@@ -90,7 +91,6 @@ REPORT_PATHS = [
     "code2llm_output/map.toon.yaml", "code2llm_output/context.md",
     "projections.json", "code2llm_output/projections.json",
     ".nlp2dsl/registry/environment.json", ".nlp2dsl/registry/environment.yaml",
-    ".nlp2dsl/registry/environment.doql.less",
     "docs/usermanual.yaml", "usermanual.yaml", "docs/USER_MANUAL.md", "USER_MANUAL.md",
     "SUMD.md", "sumd.md", "docs/SUMD.md", "docs/sumd.md",
     ".governance/manifest.json", ".governance/package-manifest.json",
@@ -179,9 +179,13 @@ def safe_file(repo, relative):
     if any(x.startswith(".") and x != ".github" for x in rel.parts) and not allowed_report:
         return False
     lower = rel.name.lower()
-    if any(x in lower for x in ("credential", "secret", ".min.", "lock.json", ".lock", "ai-codex")):
+    if any(x in lower for x in (".min.", "lock.json", ".lock", "ai-codex")):
         return False
-    if lower not in IMPORTANT and rel.suffix.lower() not in TEXT and lower != "go.mod" and not allowed_report:
+    suffix = rel.suffix.lower()
+    if any(x in lower for x in ("credential", "secret")):
+        if suffix not in LANGS and suffix not in {".md", ".rst"}:
+            return False
+    if lower not in IMPORTANT and suffix not in TEXT and lower != "go.mod" and not allowed_report:
         return False
     current = repo
     for part in rel.parts:
@@ -226,6 +230,146 @@ def discover(root, organizations=()):
                 continue
             projects.append((owner.name + "/" + repo.name, repo))
     return root, projects
+
+
+def discover_aliases(root, projects):
+    """Map canonical projects to symlinked owner/repo aliases without duplicating project rows."""
+    root = Path(root).expanduser().resolve(strict=True)
+    canonical = {}
+    for pid, repo_path in projects:
+        try:
+            canonical[Path(repo_path).resolve(strict=True)] = pid
+        except OSError:
+            continue
+    aliases = {pid: set() for pid, _ in projects}
+    for owner in sorted(root.iterdir()):
+        if owner.name.startswith(".") or not owner.is_dir():
+            continue
+        if owner.is_symlink():
+            try:
+                owner_target = owner.resolve(strict=True)
+            except OSError:
+                continue
+            if not owner_target.is_relative_to(root):
+                continue
+            for repo in sorted(owner.iterdir()):
+                if repo.name.startswith(".") and repo.name != ".github":
+                    continue
+                if not repo.is_dir():
+                    continue
+                try:
+                    resolved = repo.resolve(strict=True)
+                except OSError:
+                    continue
+                target_pid = canonical.get(resolved)
+                alias_id = owner.name + "/" + repo.name
+                if target_pid and alias_id != target_pid:
+                    aliases[target_pid].add(alias_id)
+        else:
+            for repo in sorted(owner.iterdir()):
+                if repo.name.startswith(".") and repo.name != ".github":
+                    continue
+                if not repo.is_symlink() or not repo.is_dir():
+                    continue
+                try:
+                    resolved = repo.resolve(strict=True)
+                except OSError:
+                    continue
+                target_pid = canonical.get(resolved)
+                alias_id = owner.name + "/" + repo.name
+                if target_pid and alias_id != target_pid:
+                    aliases[target_pid].add(alias_id)
+    return {pid: sorted(vals) for pid, vals in aliases.items() if vals}
+
+
+def _sanitize_remote_url(raw_url):
+    url = raw_url.strip()
+    if not url:
+        return None
+    if "://" in url:
+        parsed = urlsplit(url)
+        if parsed.scheme.lower() not in {"http", "https", "ssh", "git"}:
+            return None
+        host = (parsed.hostname or "").lower()
+        path = parsed.path
+    elif ":" in url and not url.startswith(("/", "./", "../")):
+        user_host, _, path = url.partition(":")
+        host = user_host.rsplit("@", 1)[-1].lower()
+    else:
+        return None
+    clean_path = path.strip("/")
+    if clean_path.endswith(".git"):
+        clean_path = clean_path[:-4].strip("/")
+    parts = [p for p in clean_path.split("/") if p]
+    if not host or len(parts) < 2 or ".." in parts:
+        return None
+    return host + "/" + "/".join(parts)
+
+
+def _resolve_git_config_path(repo, git_common_dir=None):
+    if git_common_dir:
+        cfg = Path(git_common_dir) / "config"
+        if not cfg.is_symlink() and cfg.is_file():
+            return cfg
+    dot_git = repo / ".git"
+    if dot_git.is_symlink():
+        return None
+    if dot_git.is_dir():
+        cfg = dot_git / "config"
+        return cfg if not cfg.is_symlink() and cfg.is_file() else None
+    if dot_git.is_file():
+        try:
+            marker = dot_git.read_bytes()[:4096].decode("utf-8", "replace")
+        except OSError:
+            return None
+        for line in marker.splitlines():
+            if line.lower().startswith("gitdir:"):
+                raw_dir = line.split(":", 1)[1].strip()
+                if not raw_dir:
+                    return None
+                gitdir = Path(raw_dir) if Path(raw_dir).is_absolute() else (repo / raw_dir)
+                if gitdir.is_symlink() or not gitdir.is_dir():
+                    return None
+                common_file = gitdir / "commondir"
+                if not common_file.is_symlink() and common_file.is_file():
+                    try:
+                        c_raw = common_file.read_text("utf-8", "replace").strip()
+                    except OSError:
+                        return None
+                    if c_raw:
+                        c_dir = Path(c_raw) if Path(c_raw).is_absolute() else (gitdir / c_raw)
+                        if not c_dir.is_symlink():
+                            cfg = c_dir / "config"
+                            if not cfg.is_symlink() and cfg.is_file():
+                                return cfg
+                cfg = gitdir / "config"
+                return cfg if not cfg.is_symlink() and cfg.is_file() else None
+    return None
+
+
+def git_remote_origin(repo, git_common_dir=None):
+    """Read and sanitize [remote "origin"] url into host/org/project, stripping any credentials."""
+    cfg = _resolve_git_config_path(repo, git_common_dir)
+    if cfg is None:
+        return None
+    try:
+        with cfg.open("rb") as stream:
+            text = stream.read(65537).decode("utf-8", "replace")
+    except OSError:
+        return None
+    in_origin = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")):
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_origin = stripped.lower() == '[remote "origin"]'
+            continue
+        if in_origin and "=" in stripped:
+            key, _, value = stripped.partition("=")
+            if key.strip().lower() == "url":
+                return _sanitize_remote_url(value)
+    return None
 
 
 def checkout_provenance(repo):
@@ -351,7 +495,7 @@ def extract_profile(project_id, documents, files):
     return profile
 
 
-def acquire(item, max_files, max_bytes, previous_fingerprint=None, snapshot=None):
+def acquire(item, max_files, max_bytes, previous_fingerprint=None, snapshot=None, aliases=()):
     project_id, repo = item
     started = now()
     head = None
@@ -457,11 +601,13 @@ def acquire(item, max_files, max_bytes, previous_fingerprint=None, snapshot=None
                 "source": source, "candidate_files": len(paths), "indexed_files": len(docs),
                 "bytes": total, "skipped": dict(skipped), "gaps": gaps,
                 "bounded": True, "live_runtime_verified": False}
+    alias_list = sorted(set(aliases or ()))
+    remote_origin = git_remote_origin(repo, checkout.get("git_common_dir"))
     identity = [(d["path"], d["digest"], d["kind"]) for d in docs]
     # Profile languages include candidates outside the document budget. They
     # must invalidate the shortcut even if selected bytes and counts match.
     languages = sorted({LANGS[Path(p).suffix] for p in paths if Path(p).suffix in LANGS})
-    fingerprint = digest(json.dumps([VERSION, head, identity, coverage, languages], sort_keys=True).encode())
+    fingerprint = digest(json.dumps([VERSION, head, identity, coverage, languages, alias_list, remote_origin], sort_keys=True).encode())
     if fingerprint == previous_fingerprint:
         return {"id": project_id, "indexed_at": started,
                 "coverage": coverage, "fingerprint": fingerprint}
@@ -470,6 +616,10 @@ def acquire(item, max_files, max_bytes, previous_fingerprint=None, snapshot=None
         for doc, body in zip(docs, redacted_bodies):
             doc["body"] = body
     profile = extract_profile(project_id, docs, paths)
+    if alias_list:
+        profile["aliases"] = alias_list
+    if remote_origin:
+        profile["remote_origin"] = remote_origin
     return {"id": project_id, "path": str(repo), "head": head, "indexed_at": started,
             "documents": docs, "profile": profile, "coverage": coverage, "fingerprint": fingerprint}
 
@@ -498,6 +648,7 @@ def index_fleet(db_path, root, organizations=(), max_files=80, max_bytes=524288,
         raise ValueError("Nieprawidłowy limit indeksowania.")
     start_time, started_at = time.perf_counter(), now()
     root, projects = discover(root, organizations)
+    alias_map = discover_aliases(root, projects)
     summary = {"discovered": len(projects), "indexed": 0, "unchanged": 0, "failed": [],
                "removed": 0, "documents": 0, "organizations": list(organizations)}
     db = connect(db_path, write=True)
@@ -519,7 +670,14 @@ def index_fleet(db_path, root, organizations=(), max_files=80, max_bytes=524288,
                 snapshots_by_id = {}
         with ThreadPoolExecutor(max_workers=workers) as executor:
             results = executor.map(
-                lambda item: acquire(item, max_files, max_bytes, prior.get(item[0]), snapshots_by_id.get(item[0])),
+                lambda item: acquire(
+                    item,
+                    max_files,
+                    max_bytes,
+                    prior.get(item[0]),
+                    snapshots_by_id.get(item[0]),
+                    aliases=alias_map.get(item[0], ()),
+                ),
                 projects
             )
             for result in results:

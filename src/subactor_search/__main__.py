@@ -33,7 +33,14 @@ from .outdated import (
     format_outdated_toon,
     scan_outdated_dependencies,
 )
-from .search import ask, format_toon as format_ask_toon, projects, status
+from .search import (
+    ask,
+    format_similar_toon,
+    format_toon as format_ask_toon,
+    projects,
+    similar_projects,
+    status,
+)
 from .storage import default_db
 
 
@@ -66,9 +73,22 @@ def make_server(db_path, host="127.0.0.1", port=8766):
                 elif url.path == "/search":
                     limit_val = get("limit")
                     limit = int(limit_val) if limit_val.isdigit() else None
-                    result = ask(db_path, get("q"), get("mode", "auto"), limit=limit)
+                    group_val = get("group") or get("by_project")
+                    group_by_project = group_val.lower() in {"project", "true", "1", "yes"}
+                    result = ask(db_path, get("q"), get("mode", "auto"), limit=limit, group_by_project=group_by_project)
                     if fmt == "toon":
                         self.reply(200, format_ask_toon(result), content_type="text/plain; charset=utf-8")
+                        return
+                elif url.path == "/similar":
+                    target = get("project") or get("p") or get("target")
+                    if not target:
+                        raise ValueError("Wymagany parametr: project")
+                    org_val = get("org", "*") or "*"
+                    limit_val = get("limit")
+                    limit = int(limit_val) if limit_val.isdigit() else 10
+                    result = similar_projects(db_path, target, limit=limit, org=org_val)
+                    if fmt == "toon":
+                        self.reply(200, format_similar_toon(result), content_type="text/plain; charset=utf-8")
                         return
                 elif url.path == "/intent":
                     q = get("query") or get("q")
@@ -279,12 +299,20 @@ def main(argv=None, *, prog="subactor-search"):
     index.add_argument("--max-files", type=int, default=80)
     index.add_argument("--max-bytes", type=int, default=524288)
     index.add_argument("--workers", type=int, default=4)
+    index.add_argument("--skip-intents", action="store_true", help="Skip refreshing capability intent projections")
     search = commands.add_parser("ask", help="Query in DSL or Polish/English NL")
     search.add_argument("query")
     search.add_argument("--mode", choices=["auto", "dsl", "nl"], default="auto")
     search.add_argument("--limit", type=int, default=None, help="Max results (1..50)")
+    search.add_argument("--by-project", action="store_true", help="Return at most one best hit per distinct project")
     search.add_argument("--json", action="store_true")
     search.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
+    sim_cmd = commands.add_parser("similar", help="Find repositories similar to a target project")
+    sim_cmd.add_argument("project", help="Target project (owner/repo, alias or remote origin)")
+    sim_cmd.add_argument("--org", default="*", help="Filter candidates by organization (default: *)")
+    sim_cmd.add_argument("--limit", type=int, default=10, help="Max results (1..50)")
+    sim_cmd.add_argument("--json", action="store_true")
+    sim_cmd.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
     intent_index = commands.add_parser("index-intents", help="Refresh bounded capability projections")
     intent_index.add_argument("--root", type=Path, default=Path.home() / "github")
     intent_index.add_argument("--org", action="append", default=[])
@@ -365,8 +393,10 @@ def main(argv=None, *, prog="subactor-search"):
                     print(f"Indexed {count}: {project}", file=sys.stderr, flush=True)
             result = index_fleet(args.db, args.root, args.org, args.max_files, args.max_bytes,
                                  args.workers, progress)
+            if not args.skip_intents:
+                result["intents"] = index_intents(args.db, args.root, args.org, args.workers)
         elif args.command == "ask":
-            result = ask(args.db, args.query, args.mode, limit=args.limit)
+            result = ask(args.db, args.query, args.mode, limit=args.limit, group_by_project=args.by_project)
             if args.toon:
                 print(format_ask_toon(result))
                 return 0
@@ -374,6 +404,24 @@ def main(argv=None, *, prog="subactor-search"):
                 print(result["answer"])
                 print(f'\nDSL: {result["dsl"]}\nCzas: {result["elapsed_ms"]} ms')
                 print("Źródło: snapshot indeksu; aktualność i pokrycie dostępne z --json.")
+                return 0
+        elif args.command == "similar":
+            result = similar_projects(args.db, args.project, limit=args.limit, org=args.org)
+            if args.toon:
+                print(format_similar_toon(result))
+                return 0
+            if not args.json:
+                print(f"Podobne do {result['target']['project']} ({result['count']}, {result['elapsed_ms']} ms):")
+                for i, item in enumerate(result["results"], 1):
+                    extras = []
+                    if item["shared_capabilities"]:
+                        extras.append("caps: " + ",".join(item["shared_capabilities"]))
+                    if item["shared_dependencies"]:
+                        extras.append("deps: " + ",".join(item["shared_dependencies"][:4]))
+                    if item["shared_terms"]:
+                        extras.append("terms: " + ",".join(item["shared_terms"][:5]))
+                    suffix = f" [{' | '.join(extras)}]" if extras else ""
+                    print(f"  {i}. {item['project']} ({item['score']:.4f}){suffix}")
                 return 0
         elif args.command == "index-intents":
             result = index_intents(args.db, args.root, args.org, args.workers)
@@ -603,7 +651,9 @@ def main(argv=None, *, prog="subactor-search"):
         print(json.dumps(result, ensure_ascii=False, indent=2))
         if args.command == "benchmark" and not result["within_budget"]:
             return 1
-        if args.command in {"index", "index-intents"} and result["failed"]:
+        if args.command == "index" and (result["failed"] or result.get("intents", {}).get("failed")):
+            return 1
+        if args.command == "index-intents" and result["failed"]:
             return 1
         return 0
     except (ValueError, OSError) as exc:

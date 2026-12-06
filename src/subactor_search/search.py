@@ -1,13 +1,15 @@
 """Bounded retrieval and extractive answers, never an execution authority."""
 
 import json
+import math
 import re
 import sqlite3
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .query import compile_query, match_expression
+from .query import STOP, compile_query, fold, match_expression
 from .storage import connect
 
 
@@ -37,8 +39,17 @@ def projects(db_path, pattern="*", limit=100):
         raise ValueError("limit = 1..10000")
     db = connect(db_path)
     try:
-        return [project_record(row) for row in db.execute(
-            "SELECT * FROM projects WHERE id GLOB ? ORDER BY id LIMIT ?", (pattern, limit))]
+        if pattern == "*":
+            rows = db.execute("SELECT * FROM projects ORDER BY id LIMIT ?", (limit,))
+        else:
+            rows = db.execute(
+                "SELECT * FROM projects WHERE id GLOB ? "
+                "OR EXISTS(SELECT 1 FROM json_each(profile,'$.aliases') WHERE value GLOB ?) "
+                "OR COALESCE(json_extract(profile,'$.remote_origin'),'') GLOB ? "
+                "ORDER BY id LIMIT ?",
+                (pattern, pattern, pattern, limit),
+            )
+        return [project_record(row) for row in rows]
     finally:
         db.close()
 
@@ -65,7 +76,7 @@ def _get_project_ids(db, db_path, max_age_seconds: float = 30.0) -> list[str]:
     return ids
 
 
-def ask(db_path, text, mode="auto", timeout=12, limit=None, resolve_lifecycle=False):
+def ask(db_path, text, mode="auto", timeout=12, limit=None, resolve_lifecycle=False, group_by_project=False):
     started = time.perf_counter()
     deadline = started + min(12, max(0.01, timeout))
     db = connect(db_path)
@@ -78,10 +89,43 @@ def ask(db_path, text, mode="auto", timeout=12, limit=None, resolve_lifecycle=Fa
             if not isinstance(limit, int) or not (1 <= limit <= 50):
                 raise ValueError("limit musi być w zakresie 1..50.")
             query.limit = limit
-        constraints, params = ["p.id GLOB ?", "p.id GLOB ?"], [query.project, query.org + "/*"]
+        effective_group = (bool(group_by_project) or query.group == "project") and query.group != "none"
+        constraints, params = [], []
+        intent_constraints, intent_params = [], []
+        if query.project != "*":
+            constraints.append(
+                "(p.id GLOB ? OR EXISTS(SELECT 1 FROM json_each(p.profile,'$.aliases') WHERE value GLOB ?))"
+            )
+            params.extend([query.project, query.project])
+            intent_constraints.append("ip.id GLOB ?")
+            intent_params.append(query.project)
+        else:
+            constraints.append("p.id GLOB ?")
+            params.append("*")
+            intent_constraints.append("ip.id GLOB ?")
+            intent_params.append("*")
+
+        if query.org != "*":
+            org_glob = query.org + "/*"
+            constraints.append(
+                "(p.id GLOB ? OR EXISTS(SELECT 1 FROM json_each(p.profile,'$.aliases') WHERE value GLOB ?))"
+            )
+            params.extend([org_glob, org_glob])
+            intent_constraints.append("ip.id GLOB ?")
+            intent_params.append(org_glob)
+        else:
+            constraints.append("p.id GLOB ?")
+            params.append("*/*")
+            intent_constraints.append("ip.id GLOB ?")
+            intent_params.append("*/*")
+
         if query.lang:
-            constraints.append("EXISTS(SELECT 1 FROM json_each(p.profile,'$.languages') WHERE lower(value)=lower(?))")
+            lang_cond = "EXISTS(SELECT 1 FROM json_each(p.profile,'$.languages') WHERE lower(value)=lower(?))"
+            constraints.append(lang_cond)
             params.append(query.lang)
+            intent_constraints.append(lang_cond.replace("p.", "ip."))
+            intent_params.append(query.lang)
+
         where = " AND ".join(constraints)
         selected = db.execute("SELECT p.* FROM projects p WHERE " + where + " ORDER BY p.id LIMIT ?",
                               params + [query.limit]).fetchall()
@@ -93,17 +137,47 @@ def ask(db_path, text, mode="auto", timeout=12, limit=None, resolve_lifecycle=Fa
         if expression:
             roots = "d.path IN ('package.json','pyproject.toml','Cargo.toml','go.mod')"
             readme = "lower(d.path)='readme.md'"
-            authority = ""
-            if query.topic == "tasks":
-                authority = "CAST(substr(d.path,16) AS INTEGER) DESC,d.start_line,"
-            elif query.topic:
-                authority = ("CASE WHEN " + roots + " THEN " +
-                             ("0" if query.topic in {"stack", "dependencies", "config"} else "2") +
-                             " WHEN " + readme + " THEN 1 WHEN d.kind='docs' THEN 3 ELSE 4 END,")
-            sql = ("SELECT d.id,bm25(search_fts,1,2,2) AS score FROM search_fts "
-                   "JOIN documents d ON d.id=search_fts.rowid JOIN projects p ON p.id=d.project "
-                   "WHERE search_fts MATCH ? AND " + docs_where +
-                   " ORDER BY " + authority + "score,d.project,d.path,d.start_line LIMIT ?")
+            if effective_group:
+                if query.topic == "tasks":
+                    auth_select = "-CAST(substr(d.path,16) AS INTEGER)"
+                    inner_order = "auth_rank, start_line, score, path"
+                    outer_order = "auth_rank, start_line, score, project, path"
+                elif query.topic:
+                    auth_select = (
+                        "CASE WHEN " + roots + " THEN "
+                        + ("0" if query.topic in {"stack", "dependencies", "config"} else "2")
+                        + " WHEN " + readme + " THEN 1 WHEN d.kind='docs' THEN 3 ELSE 4 END"
+                    )
+                    inner_order = "auth_rank, score, path, start_line"
+                    outer_order = "auth_rank, score, project, path, start_line"
+                else:
+                    auth_select = "0"
+                    inner_order = "score, path, start_line"
+                    outer_order = "score, project, path, start_line"
+                sql = (
+                    "SELECT id FROM ("
+                    "SELECT id, project, path, start_line, auth_rank, score, "
+                    "ROW_NUMBER() OVER (PARTITION BY project ORDER BY " + inner_order + ") AS rn "
+                    "FROM ("
+                    "SELECT d.id, d.project, d.path, d.start_line, "
+                    + auth_select + " AS auth_rank, bm25(search_fts,1,2,2) AS score "
+                    "FROM search_fts JOIN documents d ON d.id=search_fts.rowid "
+                    "JOIN projects p ON p.id=d.project "
+                    "WHERE search_fts MATCH ? AND " + docs_where +
+                    ")) WHERE rn=1 ORDER BY " + outer_order + " LIMIT ?"
+                )
+            else:
+                authority = ""
+                if query.topic == "tasks":
+                    authority = "CAST(substr(d.path,16) AS INTEGER) DESC,d.start_line,"
+                elif query.topic:
+                    authority = ("CASE WHEN " + roots + " THEN " +
+                                 ("0" if query.topic in {"stack", "dependencies", "config"} else "2") +
+                                 " WHEN " + readme + " THEN 1 WHEN d.kind='docs' THEN 3 ELSE 4 END,")
+                sql = ("SELECT d.id,bm25(search_fts,1,2,2) AS score FROM search_fts "
+                       "JOIN documents d ON d.id=search_fts.rowid JOIN projects p ON p.id=d.project "
+                       "WHERE search_fts MATCH ? AND " + docs_where +
+                       " ORDER BY " + authority + "score,d.project,d.path,d.start_line LIMIT ?")
             ranked = []
             if selected:
                 ranked = db.execute(sql, [expression] + docs_params + [query.limit]).fetchall()
@@ -139,14 +213,14 @@ def ask(db_path, text, mode="auto", timeout=12, limit=None, resolve_lifecycle=Fa
                         has_intent_tbl = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='intent_records'").fetchone()
                         if has_intent_tbl:
                             existing_projects = {r["project"] for r in rows}
-                            intent_where = where.replace("p.", "ip.")
+                            intent_where = " AND ".join(intent_constraints)
                             intent_sql = f"""
                                 SELECT DISTINCT ir.project, ir.body 
                                 FROM intent_records ir
                                 JOIN intent_projects ip ON ip.id = ir.project
                                 WHERE ({intent_where})
                             """
-                            matching_intent_rows = db.execute(intent_sql, params).fetchall()
+                            matching_intent_rows = db.execute(intent_sql, intent_params).fetchall()
                             for irow in matching_intent_rows:
                                 if len(rows) >= query.limit:
                                     break
@@ -172,10 +246,21 @@ def ask(db_path, text, mode="auto", timeout=12, limit=None, resolve_lifecycle=Fa
                     pass
 
         else:
-            sql = ("SELECT d.*,p.path AS project_path,p.head,p.indexed_at,substr(d.body,1,1200) AS excerpt,"
-                   "0 AS score FROM documents d JOIN projects p ON p.id=d.project WHERE " +
-                   docs_where + " ORDER BY CASE WHEN lower(d.path)='readme.md' THEN 0 ELSE 1 END,"
-                   "d.project,d.path,d.start_line LIMIT ?")
+            if effective_group:
+                sql = (
+                    "SELECT d.*,p.path AS project_path,p.head,p.indexed_at,substr(d.body,1,1200) AS excerpt,0 AS score "
+                    "FROM ("
+                    "SELECT d.id, ROW_NUMBER() OVER (PARTITION BY d.project ORDER BY "
+                    "CASE WHEN lower(d.path)='readme.md' THEN 0 ELSE 1 END,d.path,d.start_line) AS rn "
+                    "FROM documents d JOIN projects p ON p.id=d.project WHERE " + docs_where +
+                    ") picked JOIN documents d ON d.id=picked.id JOIN projects p ON p.id=d.project "
+                    "WHERE picked.rn=1 ORDER BY d.project,d.path,d.start_line LIMIT ?"
+                )
+            else:
+                sql = ("SELECT d.*,p.path AS project_path,p.head,p.indexed_at,substr(d.body,1,1200) AS excerpt,"
+                       "0 AS score FROM documents d JOIN projects p ON p.id=d.project WHERE " +
+                       docs_where + " ORDER BY CASE WHEN lower(d.path)='readme.md' THEN 0 ELSE 1 END,"
+                       "d.project,d.path,d.start_line LIMIT ?")
             rows = db.execute(sql, docs_params + [query.limit]).fetchall()
         evidence = []
         for i, row in enumerate(rows, 1):
@@ -288,5 +373,254 @@ def format_toon(result: dict) -> str:
             excerpt = excerpt[:117] + "..."
         if excerpt:
             lines.append(f"    X: {excerpt}")
+    return "\n".join(lines)
+
+
+_DEP_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+_TERM_RE = re.compile(r"[a-z0-9][a-z0-9_-]{2,39}")
+
+
+def _normalize_dependencies(raw_deps):
+    deps = set()
+    for item in raw_deps or ():
+        if not isinstance(item, str):
+            continue
+        match = _DEP_NAME_RE.match(item)
+        if match:
+            deps.add(match.group(1).lower())
+    return deps
+
+
+def _resolve_target_project(db, target_project):
+    row = db.execute(
+        "SELECT * FROM projects WHERE id=? "
+        "OR EXISTS(SELECT 1 FROM json_each(profile,'$.aliases') WHERE value=?) "
+        "OR json_extract(profile,'$.remote_origin')=? LIMIT 1",
+        (target_project, target_project, target_project),
+    ).fetchone()
+    if row is not None:
+        return row
+    if "/" not in target_project:
+        matches = db.execute(
+            "SELECT * FROM projects WHERE id GLOB ? ORDER BY id LIMIT 9",
+            ("*/" + target_project,),
+        ).fetchall()
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            names = ", ".join(r["id"] for r in matches[:8])
+            raise ValueError(f"Niejednoznaczny projekt: {names}. Podaj owner/repo.")
+    raise ValueError(f"Nie znaleziono projektu w indeksie: {target_project}")
+
+
+def _extract_project_features(row, doc_texts, intent_caps):
+    profile = json.loads(row["profile"])
+    pid = row["id"]
+    weights = {}
+
+    caps = set(intent_caps.get(pid, ()))
+    for c in caps:
+        weights["cap:" + c] = 3.0
+
+    deps = _normalize_dependencies(profile.get("dependencies", []))
+    for d in deps:
+        weights["dep:" + d] = 2.0
+
+    langs = {str(l).lower() for l in profile.get("languages", []) if isinstance(l, str) and l}
+    for l in langs:
+        weights["lang:" + l] = 1.0
+
+    stds = {str(s).lower() for s in profile.get("standards", []) if isinstance(s, str) and s}
+    for s in stds:
+        weights["std:" + s] = 1.0
+
+    parts = [
+        str(profile.get("description") or ""),
+        str(profile.get("summary") or ""),
+        str(profile.get("readme_excerpt") or ""),
+    ]
+    parts.extend(doc_texts)
+    tf = Counter()
+    for chunk in parts:
+        if not chunk:
+            continue
+        for tok in _TERM_RE.findall(fold(chunk)):
+            if tok.isdigit() or tok in STOP:
+                continue
+            tf[tok] += 1
+    terms = set()
+    for tok, count in tf.items():
+        terms.add(tok)
+        weights["term:" + tok] = float(min(5, count))
+
+    meta = {
+        "project": pid,
+        "description": str(profile.get("description") or ""),
+        "languages": sorted(profile.get("languages", [])),
+        "aliases": sorted(profile.get("aliases", [])),
+        "remote_origin": profile.get("remote_origin"),
+        "caps": caps,
+        "deps": deps,
+        "langs": langs,
+        "terms": terms,
+    }
+    return weights, meta
+
+
+def similar_projects(db_path, target_project, limit=10, org="*"):
+    """Find repositories similar to target_project using weighted TF-IDF cosine similarity."""
+    if not isinstance(target_project, str) or not target_project.strip() or len(target_project.strip()) > 200:
+        raise ValueError("Podaj poprawną nazwę projektu docelowego (1..200 znaków).")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
+        raise ValueError("limit musi być w zakresie 1..50.")
+    if not isinstance(org, str) or not org.strip() or len(org.strip()) > 200:
+        raise ValueError("Nieprawidłowy filtr org.")
+
+    target_project = target_project.strip()
+    org = org.strip()
+    started = time.perf_counter()
+    db = connect(db_path)
+    try:
+        db.execute("BEGIN")
+        target_row = _resolve_target_project(db, target_project)
+        target_id = target_row["id"]
+
+        if org == "*":
+            all_rows = db.execute("SELECT * FROM projects ORDER BY id").fetchall()
+        else:
+            org_glob = org + "/*"
+            all_rows = db.execute(
+                "SELECT * FROM projects WHERE id=? OR id GLOB ? "
+                "OR EXISTS(SELECT 1 FROM json_each(profile,'$.aliases') WHERE value GLOB ?) "
+                "ORDER BY id",
+                (target_id, org_glob, org_glob),
+            ).fetchall()
+
+        candidate_ids = {r["id"] for r in all_rows}
+        docs_by_proj = {pid: [] for pid in candidate_ids}
+        doc_rows = db.execute(
+            "SELECT project, body FROM ("
+            "SELECT project, body, ROW_NUMBER() OVER (PARTITION BY project ORDER BY "
+            "CASE WHEN lower(path)='readme.md' THEN 0 "
+            "WHEN path IN ('pyproject.toml','package.json','Cargo.toml','go.mod') THEN 1 "
+            "WHEN kind='docs' THEN 2 ELSE 3 END, id) AS rn "
+            "FROM documents WHERE kind IN ('docs','config','code')"
+            ") WHERE rn <= 2"
+        ).fetchall()
+        for dr in doc_rows:
+            pid = dr["project"]
+            if pid in docs_by_proj:
+                docs_by_proj[pid].append(dr["body"][:2500])
+
+        intent_caps = {}
+        has_intent = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='intent_records'"
+        ).fetchone()
+        if has_intent:
+            for irow in db.execute(
+                "SELECT ir.project, it.term FROM intent_terms it "
+                "JOIN intent_records ir ON ir.id = it.record_id"
+            ):
+                pid = irow["project"]
+                if pid in candidate_ids:
+                    intent_caps.setdefault(pid, set()).add(irow["term"])
+
+        features = {}
+        metas = {}
+        df = Counter()
+        for row in all_rows:
+            pid = row["id"]
+            w, meta = _extract_project_features(row, docs_by_proj.get(pid, ()), intent_caps)
+            features[pid] = w
+            metas[pid] = meta
+            for feat in w:
+                df[feat] += 1
+
+        n_docs = max(1, len(all_rows))
+        idf = {feat: math.log((n_docs + 1.0) / (count + 1.0)) + 1.0 for feat, count in df.items()}
+
+        def vectorize(weights):
+            vec = {feat: val * idf[feat] for feat, val in weights.items() if feat in idf}
+            norm = math.sqrt(sum(v * v for v in vec.values()))
+            return vec, norm
+
+        target_vec, target_norm = vectorize(features[target_id])
+        target_meta = metas[target_id]
+
+        scored = []
+        if target_norm > 0.0:
+            for pid, weights in features.items():
+                if pid == target_id:
+                    continue
+                cand_vec, cand_norm = vectorize(weights)
+                if cand_norm == 0.0:
+                    continue
+                dot = 0.0
+                shared_term_scores = []
+                for feat, tw in target_vec.items():
+                    cw = cand_vec.get(feat)
+                    if cw is not None:
+                        prod = tw * cw
+                        dot += prod
+                        if feat.startswith("term:"):
+                            shared_term_scores.append((prod, feat[5:]))
+                score = round(dot / (target_norm * cand_norm), 4)
+                if score <= 0.0:
+                    continue
+                cmeta = metas[pid]
+                shared_term_scores.sort(key=lambda item: (-item[0], item[1]))
+                scored.append({
+                    "project": pid,
+                    "score": score,
+                    "description": cmeta["description"],
+                    "languages": cmeta["languages"],
+                    "aliases": cmeta["aliases"],
+                    "remote_origin": cmeta["remote_origin"],
+                    "shared_capabilities": sorted(target_meta["caps"] & cmeta["caps"]),
+                    "shared_dependencies": sorted(target_meta["deps"] & cmeta["deps"]),
+                    "shared_languages": sorted(target_meta["langs"] & cmeta["langs"]),
+                    "shared_terms": [t for _, t in shared_term_scores[:8]],
+                })
+
+        scored.sort(key=lambda item: (-item["score"], item["project"]))
+        results = scored[:limit]
+        return {
+            "schema": "subactor.search/similar/v1",
+            "status": "ok" if results else "no_evidence",
+            "target": {
+                "project": target_id,
+                "description": target_meta["description"],
+                "languages": target_meta["languages"],
+                "aliases": target_meta["aliases"],
+                "remote_origin": target_meta["remote_origin"],
+            },
+            "org": org,
+            "count": len(results),
+            "results": results,
+            "elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
+            "limitations": [
+                "Podobieństwo wyliczane jest z ograniczonego snapshotu dokumentacji, zależności i intencji (TF-IDF cosinus).",
+            ],
+        }
+    finally:
+        db.close()
+
+
+def format_similar_toon(result: dict) -> str:
+    """Format similar_projects result into TOON for LLM consumption."""
+    results = result.get("results", [])
+    target = result.get("target", {}).get("project", "")
+    lines = [
+        f"# toon: subactor.search/similar/v1 | target: {target} | status: {result.get('status', 'unknown')} | count: {len(results)}",
+        f"S[{len(results)}]:",
+    ]
+    for item in results:
+        lines.append(f"  - P: {item.get('project', '')} | score: {item.get('score', 0):.4f}")
+        if item.get("shared_capabilities"):
+            lines.append(f"    C: {', '.join(item['shared_capabilities'])}")
+        if item.get("shared_dependencies"):
+            lines.append(f"    D: {', '.join(item['shared_dependencies'])}")
+        if item.get("shared_terms"):
+            lines.append(f"    T: {', '.join(item['shared_terms'])}")
     return "\n".join(lines)
 
