@@ -88,6 +88,7 @@ class Query:
     topic: str = ""
     text: str = ""
     limit: int = 8
+    group: str = ""
     mode: str = "dsl"
 
     def to_dict(self):
@@ -103,20 +104,24 @@ def parse_dsl(text):
     result, seen = Query(), set()
     for token in shlex.split(text):
         key, sep, value = token.partition(":")
-        if not sep or key not in {"project", "org", "lang", "kind", "topic", "text", "limit"}:
-            raise ValueError("DSL: użyj project:, org:, lang:, kind:, topic:, text:, limit:.")
-        if key in seen or not value:
+        if not sep or key not in {"project", "org", "lang", "kind", "topic", "text", "limit", "group"}:
+            raise ValueError("DSL: użyj project:, org:, lang:, kind:, topic:, text:, limit:, group:.")
+        if not value or (key != "text" and key in seen):
             raise ValueError("DSL: puste lub powtórzone pole: " + key)
         seen.add(key)
         if key == "limit":
             if not value.isdigit() or not 1 <= int(value) <= 50:
                 raise ValueError("DSL: limit musi być w zakresie 1..50.")
             value = int(value)
+        elif key == "text":
+            value = (result.text + " " + value).strip() if result.text else value
         setattr(result, key, value)
     if result.kind and result.kind not in {"docs", "config", "code", "analysis", "task"}:
         raise ValueError("DSL: kind = docs|config|code|analysis|task.")
     if result.topic and result.topic not in TOPICS:
         raise ValueError("DSL: nieznany topic.")
+    if result.group and result.group not in {"project", "none"}:
+        raise ValueError("DSL: group = project|none.")
     if result.topic == "tasks" and not result.kind:
         result.kind = "task"
     return result
@@ -266,6 +271,15 @@ SYNONYMS = {
     "sterowniki": ["drivers", "controllers", "control"],
     "driver": ["driver", "controller", "control", "drive"],
     "drives": ["driver", "drive", "control"],
+    # Git / Forge / Sync / Credentials
+    "synchronizacja": ["sync", "synchronization", "mirror", "replicate"],
+    "synchronizowac": ["sync", "synchronize", "mirror", "replicate"],
+    "repozytorium": ["repository", "repo", "git"],
+    "repozytoria": ["repositories", "repos", "git"],
+    "repozytoriow": ["repositories", "repos", "git"],
+    "migracja": ["migration", "migrate", "transfer", "move"],
+    "klucze": ["keys", "tokens", "credentials", "secrets", "lockerless"],
+    "klucz": ["key", "token", "credential", "secret"],
 }
 
 

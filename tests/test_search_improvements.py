@@ -955,6 +955,232 @@ class SearchImprovementTests(unittest.TestCase):
         ask_projects = {e["project"] for e in ask_res["evidence"]}
         self.assertIn("semcod/planfile-orch", ask_projects)
 
+    def test_environment_doql_less_excluded_from_report_paths(self):
+        repo = self.root / "semcod" / "env-noise"
+        (repo / ".nlp2dsl" / "registry").mkdir(parents=True)
+        (repo / "README.md").write_text("# Env Noise Test\nPure repository marker.\n", encoding="utf-8")
+        (repo / ".nlp2dsl/registry/environment.json").write_text('{"service":"ENV_JSON_KEEP_MARKER"}', encoding="utf-8")
+        (repo / ".nlp2dsl/registry/environment.doql.less").write_text(
+            "service ifuri-onedev-host DOQL_LESS_POISON_MARKER\n", encoding="utf-8"
+        )
+        index_fleet(self.db, self.root)
+        self.assertEqual(ask(self.db, "text:ENV_JSON_KEEP_MARKER")["status"], "ok")
+        self.assertEqual(ask(self.db, "text:DOQL_LESS_POISON_MARKER")["status"], "no_evidence")
+
+    def test_symlink_aliases_and_sanitized_git_remote_origin(self):
+        import subprocess
+        from subactor_search.search import projects
+
+        canon = self.root / "paxlet-com" / "bridge"
+        canon.mkdir(parents=True)
+        (canon / "README.md").write_text("# Bridge\nUNIQUE_ALIAS_REMOTE_MARKER\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(canon)], check=True)
+        subprocess.run(
+            ["git", "-C", str(canon), "remote", "add", "origin", "https://user:secret_tok@github.com/paxlet-com/bridge.git"],
+            check=True,
+        )
+
+        # Org symlink heyasa -> paxlet-com and repo symlink subactor/term-link -> semcod/termbot
+        (self.root / "heyasa").symlink_to(self.root / "paxlet-com", target_is_directory=True)
+        (self.root / "subactor").mkdir(exist_ok=True)
+        (self.root / "subactor" / "term-link").symlink_to(self.root / "semcod" / "termbot", target_is_directory=True)
+
+        summary = index_fleet(self.db, self.root)
+        self.assertFalse(summary["failed"])
+
+        # Canonical projects are NOT duplicated
+        all_ids = {p["id"] for p in projects(self.db)}
+        self.assertIn("paxlet-com/bridge", all_ids)
+        self.assertNotIn("heyasa/bridge", all_ids)
+        self.assertNotIn("subactor/term-link", all_ids)
+
+        # Alias and sanitized remote_origin are searchable
+        alias_hits = projects(self.db, pattern="heyasa/bridge")
+        self.assertEqual([p["id"] for p in alias_hits], ["paxlet-com/bridge"])
+        self.assertEqual(alias_hits[0]["profile"]["aliases"], ["heyasa/bridge"])
+        self.assertEqual(alias_hits[0]["profile"]["remote_origin"], "github.com/paxlet-com/bridge")
+        self.assertNotIn("secret_tok", alias_hits[0]["profile"]["remote_origin"])
+
+        sub_hits = projects(self.db, pattern="subactor/term-link")
+        self.assertEqual([p["id"] for p in sub_hits], ["semcod/termbot"])
+        self.assertEqual(sub_hits[0]["profile"]["aliases"], ["subactor/term-link"])
+
+        res_alias = ask(self.db, "project:heyasa/bridge text:UNIQUE_ALIAS_REMOTE_MARKER")
+        self.assertEqual(res_alias["status"], "ok")
+        self.assertEqual(res_alias["evidence"][0]["project"], "paxlet-com/bridge")
+
+    def test_credential_and_secret_code_files_redacted_while_configs_stay_blocked(self):
+        repo = self.root / "multigit-com" / "vault-bridge"
+        (repo / "src").mkdir(parents=True)
+        (repo / "docs").mkdir(parents=True)
+        fixture_tok = "ghp_" + "987654321098765432109876"
+        (repo / "src" / "credential_vault.py").write_text(
+            f'# CREDENTIAL_PY_MARKER\napi_key = "{fixture_tok}"\ndef fetch_forge_token(): pass\n',
+            encoding="utf-8",
+        )
+        (repo / "docs" / "secret_guide.md").write_text(
+            "SECRET_MD_MARKER\npassword = inline_pw_value\n",
+            encoding="utf-8",
+        )
+        (repo / "credentials.json").write_text('{"marker":"CRED_JSON_BLOCKED_MARKER"}', encoding="utf-8")
+        (repo / "secrets.yaml").write_text("token: SECRET_YAML_BLOCKED_MARKER\n", encoding="utf-8")
+
+        index_fleet(self.db, self.root)
+        py_res = ask(self.db, "text:CREDENTIAL_PY_MARKER")
+        self.assertEqual(py_res["status"], "ok")
+        self.assertNotIn(fixture_tok, py_res["evidence"][0]["excerpt"])
+        md_res = ask(self.db, "text:SECRET_MD_MARKER")
+        self.assertEqual(md_res["status"], "ok")
+        self.assertNotIn("inline_pw_value", md_res["evidence"][0]["excerpt"])
+        self.assertEqual(ask(self.db, "text:CRED_JSON_BLOCKED_MARKER")["status"], "no_evidence")
+        self.assertEqual(ask(self.db, "text:SECRET_YAML_BLOCKED_MARKER")["status"], "no_evidence")
+
+    def test_git_forge_sync_intent_and_auto_index_with_skip_opt_out(self):
+        import json
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from subactor_search.__main__ import main
+        from subactor_search.intent_query import compile_intent
+        from subactor_search.intent_search import search_intents
+
+        q_pl = compile_intent("synchronizacja repozytoriów git i planfile")
+        self.assertEqual(q_pl.capabilities, ("git-forge-sync",))
+        q_en = compile_intent("Synchronize GitHub and GitLab repositories with Planfile")
+        self.assertEqual(q_en.capabilities, ("git-forge-sync",))
+
+        repo = self.root / "multigit-com" / "sync-engine"
+        repo.mkdir(parents=True)
+        (repo / "README.md").write_text(
+            "# Multigit Sync Engine\n\nSynchronize GitHub, GitLab and Gitea repositories with Planfile.\n",
+            encoding="utf-8",
+        )
+        (repo / "pyproject.toml").write_text(
+            '[project]\nname="multigit-sync"\nversion="0.1.0"\n'
+            'description="Multi-forge git repository and planfile synchronization"\n',
+            encoding="utf-8",
+        )
+
+        # --skip-intents skips intent indexing
+        db_skip = Path(self.temp.name) / "skip.sqlite"
+        out_skip = StringIO()
+        with redirect_stdout(out_skip):
+            self.assertEqual(main(["--db", str(db_skip), "index", "--root", str(self.root), "--skip-intents"]), 0)
+        res_skip = json.loads(out_skip.getvalue())
+        self.assertNotIn("intents", res_skip)
+
+        # Default index builds intents automatically
+        out_full = StringIO()
+        with redirect_stdout(out_full):
+            self.assertEqual(main(["--db", str(self.db), "index", "--root", str(self.root)]), 0)
+        res_full = json.loads(out_full.getvalue())
+        self.assertIn("intents", res_full)
+        self.assertGreaterEqual(res_full["intents"]["indexed"], 1)
+
+        hits = search_intents(self.db, "synchronizacja repozytoriów git i planfile")
+        self.assertEqual(hits["status"], "ok")
+        self.assertIn("multigit-com/sync-engine", [r["project"] for r in hits["results"]])
+
+    def test_multi_text_grouping_and_similar_projects_across_interfaces(self):
+        import json
+        import threading
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from urllib.parse import urlencode
+        from urllib.request import urlopen
+        from subactor_search.__main__ import main, make_server
+        from subactor_search.mcp_server import handle_message
+        from subactor_search.search import similar_projects
+
+        r1 = self.root / "multigit-com" / "alpha-sync"
+        r1.mkdir(parents=True)
+        (r1 / "README.md").write_text("# Alpha Sync\nSHARED_FORGE_TOKEN planfile github sync.\n", encoding="utf-8")
+        (r1 / "a.py").write_text("def a(): return 'SHARED_FORGE_TOKEN github'\n", encoding="utf-8")
+        (r1 / "b.py").write_text("def b(): return 'SHARED_FORGE_TOKEN planfile'\n", encoding="utf-8")
+        (r1 / "pyproject.toml").write_text(
+            '[project]\nname="alpha-sync"\ndependencies=["lockerless>=0.4", "httpx"]\n',
+            encoding="utf-8",
+        )
+
+        r2 = self.root / "multigit-com" / "beta-sync"
+        r2.mkdir(parents=True)
+        (r2 / "README.md").write_text("# Beta Sync\nSHARED_FORGE_TOKEN gitlab forge sync.\n", encoding="utf-8")
+        (r2 / "pyproject.toml").write_text(
+            '[project]\nname="beta-sync"\ndependencies=["lockerless>=0.5", "httpx"]\n',
+            encoding="utf-8",
+        )
+
+        index_fleet(self.db, self.root)
+
+        # Repeated text: concatenation in DSL
+        multi_q = compile_query("text:SHARED_FORGE_TOKEN text:github group:project", ["multigit-com/alpha-sync"])
+        self.assertEqual(multi_q.text, "SHARED_FORGE_TOKEN github")
+        self.assertEqual(multi_q.group, "project")
+        multi_res = ask(self.db, "text:SHARED_FORGE_TOKEN text:github group:project")
+        self.assertEqual(multi_res["status"], "ok")
+        self.assertEqual([e["project"] for e in multi_res["evidence"]], ["multigit-com/alpha-sync"])
+
+        # Ungrouped returns multiple chunks from alpha-sync; grouped returns 1 per project
+        ungrouped = ask(self.db, "text:SHARED_FORGE_TOKEN")
+        alpha_chunks = [e for e in ungrouped["evidence"] if e["project"] == "multigit-com/alpha-sync"]
+        self.assertGreaterEqual(len(alpha_chunks), 2)
+
+        grouped = ask(self.db, "text:SHARED_FORGE_TOKEN", group_by_project=True)
+        proj_ids = [e["project"] for e in grouped["evidence"]]
+        self.assertEqual(len(proj_ids), len(set(proj_ids)))
+        self.assertEqual(set(proj_ids), {"multigit-com/alpha-sync", "multigit-com/beta-sync"})
+
+        # Similarity search library + CLI + HTTP + MCP
+        sim = similar_projects(self.db, "multigit-com/alpha-sync", limit=5)
+        self.assertEqual(sim["status"], "ok")
+        self.assertEqual(sim["results"][0]["project"], "multigit-com/beta-sync")
+        self.assertEqual(sim["results"][0]["shared_dependencies"], ["httpx", "lockerless"])
+
+        out_cli = StringIO()
+        with redirect_stdout(out_cli):
+            self.assertEqual(main(["--db", str(self.db), "similar", "multigit-com/alpha-sync", "--toon"]), 0)
+        self.assertIn("# toon: subactor.search/similar/v1", out_cli.getvalue())
+        self.assertIn("multigit-com/beta-sync", out_cli.getvalue())
+
+        server = make_server(self.db, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url_grp = f"http://127.0.0.1:{server.server_port}/search?" + urlencode({"q": "text:SHARED_FORGE_TOKEN", "group": "project"})
+            with urlopen(url_grp) as resp:
+                http_grp = json.load(resp)
+            http_pids = [e["project"] for e in http_grp["evidence"]]
+            self.assertEqual(len(http_pids), len(set(http_pids)))
+
+            url_sim = f"http://127.0.0.1:{server.server_port}/similar?" + urlencode({"project": "multigit-com/alpha-sync"})
+            with urlopen(url_sim) as resp:
+                http_sim = json.load(resp)
+            self.assertEqual(http_sim["results"][0]["project"], "multigit-com/beta-sync")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        mcp_grp = handle_message(
+            {
+                "jsonrpc": "2.0", "id": 101, "method": "tools/call",
+                "params": {"name": "search_projects", "arguments": {"query": "text:SHARED_FORGE_TOKEN", "group_by_project": True}},
+            },
+            self.db,
+        )
+        mcp_pids = [e["project"] for e in mcp_grp["result"]["structuredContent"]["evidence"]]
+        self.assertEqual(len(mcp_pids), len(set(mcp_pids)))
+
+        mcp_sim = handle_message(
+            {
+                "jsonrpc": "2.0", "id": 102, "method": "tools/call",
+                "params": {"name": "similar_projects", "arguments": {"project": "multigit-com/alpha-sync", "format": "toon"}},
+            },
+            self.db,
+        )
+        self.assertIn("# toon: subactor.search/similar/v1", mcp_sim["result"]["content"][0]["text"])
+        self.assertEqual(mcp_sim["result"]["structuredContent"]["results"][0]["project"], "multigit-com/beta-sync")
+
+
 
 
 

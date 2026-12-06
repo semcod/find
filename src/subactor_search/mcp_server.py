@@ -13,7 +13,14 @@ import sys
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from .search import ask, format_toon as format_ask_toon, projects, status
+from .search import (
+    ask,
+    format_similar_toon,
+    format_toon as format_ask_toon,
+    projects,
+    similar_projects,
+    status,
+)
 from .intent_search import (
     diagnose_pipeline_gap,
     find_toolchains,
@@ -58,6 +65,10 @@ TOOLS: tuple[dict[str, Any], ...] = (
                     "minimum": 1,
                     "maximum": 50,
                 },
+                "group_by_project": {
+                    "type": "boolean",
+                    "description": "Return at most one top hit per distinct project.",
+                },
                 "format": {"type": "string", "enum": ["json", "toon"]},
             },
             "required": ["query"],
@@ -73,6 +84,21 @@ TOOLS: tuple[dict[str, Any], ...] = (
                 "pattern": {"type": "string", "default": "*", "maxLength": 200},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 10000},
             },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "similar_projects",
+        "description": "Find repositories similar to a target project using weighted TF-IDF over profiles, docs, dependencies and intents. Read-only.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "minLength": 1, "maxLength": 200},
+                "org": {"type": "string", "default": "*", "maxLength": 200},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+                "format": {"type": "string", "enum": ["json", "toon"]},
+            },
+            "required": ["project"],
             "additionalProperties": False,
         },
     },
@@ -266,7 +292,11 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
         raise LookupError("tool_not_found")
 
     if name in {"search_projects", "search_intents"}:
-        allowed = frozenset({"query", "mode", "format", "io", "rerank", "limit"}) if name == "search_intents" else frozenset({"query", "mode", "format", "limit"})
+        allowed = (
+            frozenset({"query", "mode", "format", "io", "rerank", "limit"})
+            if name == "search_intents"
+            else frozenset({"query", "mode", "format", "limit", "group_by_project"})
+        )
         args = _arguments(arguments, allowed)
         query = args.get("query")
         if not isinstance(query, str) or not query.strip() or len(query) > 2000:
@@ -289,7 +319,26 @@ def _call_tool(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             if rerank_param is not None and not isinstance(rerank_param, bool):
                 raise ValueError("rerank_must_be_boolean")
             return search_intents(db_path, query, mode, io=io_param, rerank=rerank_param, limit=limit_param)
-        return ask(db_path, query, mode, limit=limit_param)
+        group_param = args.get("group_by_project", False)
+        if not isinstance(group_param, bool):
+            raise ValueError("group_by_project_must_be_boolean")
+        return ask(db_path, query, mode, limit=limit_param, group_by_project=group_param)
+
+    if name == "similar_projects":
+        args = _arguments(arguments, frozenset({"project", "org", "limit", "format"}))
+        target_proj = args.get("project")
+        if not isinstance(target_proj, str) or not target_proj.strip() or len(target_proj) > 200:
+            raise ValueError("project_must_be_1_to_200_characters")
+        org_param = args.get("org", "*")
+        if not isinstance(org_param, str) or not org_param.strip() or len(org_param) > 200:
+            raise ValueError("org_must_be_1_to_200_characters")
+        limit_param = args.get("limit", 10)
+        if isinstance(limit_param, bool) or not isinstance(limit_param, int) or not 1 <= limit_param <= 50:
+            raise ValueError("limit_must_be_1_to_50")
+        fmt = args.get("format", "json")
+        if fmt not in {"json", "toon"}:
+            raise ValueError("format_must_be_json_or_toon")
+        return similar_projects(db_path, target_proj, limit=limit_param, org=org_param)
 
     if name == "list_projects":
         args = _arguments(arguments, frozenset({"pattern", "limit"}))
@@ -448,7 +497,7 @@ def _tool_response(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             "isError": True,
         }
     fmt = arguments.get("format", "json") if isinstance(arguments, dict) else "json"
-    if fmt == "toon" and name in {"search_projects", "search_intents", "find_toolchain", "diagnose_pipeline_gap", "check_outdated_dependencies", "extract_code_intents"}:
+    if fmt == "toon" and name in {"search_projects", "search_intents", "find_toolchain", "diagnose_pipeline_gap", "check_outdated_dependencies", "extract_code_intents", "similar_projects"}:
         if name == "find_toolchain":
             text_content = format_toolchain_toon(payload)
         elif name == "diagnose_pipeline_gap":
@@ -460,6 +509,8 @@ def _tool_response(name: Any, arguments: Any, db_path: Path) -> dict[str, Any]:
             text_content = format_outdated_toon(payload)
         elif name == "extract_code_intents":
             text_content = format_code_intents_toon(payload)
+        elif name == "similar_projects":
+            text_content = format_similar_toon(payload)
         else:
             text_content = format_ask_toon(payload)
     elif fmt == "mermaid" and name == "find_toolchain":

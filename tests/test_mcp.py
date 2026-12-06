@@ -65,7 +65,7 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(responses[0]["result"]["protocolVersion"], "2024-11-05")
         self.assertEqual(
             {tool["name"] for tool in responses[1]["result"]["tools"]},
-            {"search_projects", "list_projects", "index_status", "search_intents", "intent_schema", "find_toolchain", "validate_pipeline_plan", "simulate_pipeline_execution", "diagnose_pipeline_gap", "check_outdated_dependencies", "extract_code_intents"},
+            {"search_projects", "list_projects", "index_status", "search_intents", "intent_schema", "find_toolchain", "validate_pipeline_plan", "simulate_pipeline_execution", "diagnose_pipeline_gap", "check_outdated_dependencies", "extract_code_intents", "similar_projects"},
         )
         result = responses[2]["result"]
         self.assertFalse(result.get("isError", False))
