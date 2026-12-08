@@ -1,6 +1,7 @@
 """CLI plus a loopback-only, read-only HTTP interface."""
 
 import argparse
+from importlib.metadata import PackageNotFoundError, version as _pkg_version
 import json
 import logging
 import statistics
@@ -283,6 +284,16 @@ def benchmark(db_path, rounds=5):
             "samples": outcomes}
 
 
+def _resolve_version() -> str:
+    try:
+        return _pkg_version("subactor-search")
+    except PackageNotFoundError:
+        version_file = Path(__file__).resolve().parents[2] / "VERSION"
+        if version_file.is_file():
+            return version_file.read_text(encoding="utf-8").strip()
+        return "0.1.0"
+
+
 def main(argv=None, *, prog="subactor-search"):
     try:
         from .autoupdate import check_for_updates
@@ -291,6 +302,7 @@ def main(argv=None, *, prog="subactor-search"):
         pass
 
     parser = argparse.ArgumentParser(prog=prog)
+    parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {_resolve_version()}")
     parser.add_argument("--db", type=Path, default=default_db())
     commands = parser.add_subparsers(dest="command", required=True)
     index = commands.add_parser("index", help="Build/refresh the local fleet snapshot")
