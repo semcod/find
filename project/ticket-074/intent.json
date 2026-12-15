@@ -1,0 +1,74 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-074",
+  "summary": "Keep the Dune Python API and CLI in the Semcod find upgrade (#86)",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-074/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/dune/**",
+    "tests/test_dune_compat.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "94b2988f31152f769cf8cc527de0193e3087bf4a",
+    "targetBranch": "main",
+    "outcome": "Keep the Dune Python API and CLI in the Semcod find upgrade (#86)",
+    "nonGoals": [
+      "No system find executable, unrelated Dune changes, or permission changes."
+    ],
+    "complexity": "L",
+    "estimatedMinutes": 46,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 11,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Preserve the ten public modules and legacy command. Use the standard logging module, avoid writing discovered values to logs, and retain original source provenance.",
+      "components": [
+        {
+          "name": "find-dune",
+          "paths": [
+            "src/dune/**",
+            "tests/test_dune_compat.py"
+          ]
+        }
+      ],
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "responsibilityChanges": false,
+      "rollback": "Revert this ticket through protected review before publishing.",
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      }
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "python -m pytest -q tests/test_dune_compat.py",
+          "./project/governance-check.sh --base main --head HEAD"
+        ],
+        "evidence": "Verify CLI queries and identity without changing system find. Validate with OneDev and an independent reviewer."
+      }
+    ]
+  }
+}
