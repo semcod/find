@@ -1,28 +1,23 @@
-"""Liquid D1 System One decision reranker adapter for subactor_search.
+"""Optional local System One reranking for Semcod Find.
 
-Provides typed multiple-choice decision inference leveraging fast local SLMs
-(specifically Liquid AI D1:3B / LFM2.5) via Ollama's /v1/systemone API and the
-shared subactor/subllm SDK.
+D1 2B uses a loopback llama.cpp endpoint configured via URTLOG_D1_2B_URL.
+Explicit D1 3B calls keep the subllm and Ollama transports.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import sys
+import math
+import os
 import urllib.request
-from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_DECISION_MODEL = "d1:3b"
+DEFAULT_DECISION_MODEL = "d1:2b"
 MAX_DECISION_CANDIDATES = 64
-
-SUBLLM_CANDIDATE_PATHS = [
-    Path.home() / "github" / "subactor" / "subllm" / "src",
-    Path(__file__).resolve().parent.parent.parent.parent / "subactor" / "subllm" / "src",
-]
 
 
 class DecisionUnavailableError(RuntimeError):
@@ -30,24 +25,53 @@ class DecisionUnavailableError(RuntimeError):
 
 
 def _try_import_subllm():
-    """Attempt to import subllm.decisions, discovering workspace source tree if necessary."""
+    """Use the installed SDK when available."""
     try:
         import subllm.decisions  # type: ignore
-        return subllm.decisions
     except ImportError:
-        pass
+        return None
+    return subllm.decisions
 
-    for candidate in SUBLLM_CANDIDATE_PATHS:
-        if candidate.exists() and (candidate / "subllm").exists():
-            candidate_str = str(candidate)
-            if candidate_str not in sys.path:
-                sys.path.insert(0, candidate_str)
-            try:
-                import subllm.decisions  # type: ignore
-                return subllm.decisions
-            except ImportError:
-                continue
-    return None
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _loopback_origin(model: str, base_url: str | None) -> str:
+    if base_url is None:
+        base_url = (os.environ.get("URTLOG_D1_2B_URL") or "http://127.0.0.1:18862"
+                    if model == "d1:2b" else "http://127.0.0.1:11434")
+    try:
+        parsed = urlsplit(base_url)
+        if (parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+                and parsed.username is None and parsed.password is None and parsed.port
+                and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment):
+            host = "[::1]" if parsed.hostname == "::1" else parsed.hostname
+            return f"http://{host}:{parsed.port}"
+    except ValueError:
+        pass
+    raise DecisionUnavailableError("D1 requires a loopback HTTP origin with an explicit port")
+
+
+def _choice_scores(raw, model, criteria):
+    if (not isinstance(raw, dict) or raw.get("error") or raw.get("model") != model
+            or not isinstance(raw.get("answers"), dict)):
+        raise DecisionUnavailableError("Unexpected System One provider")
+    answer = raw["answers"].get("candidate_choice")
+    if not isinstance(answer, dict) or answer.get("type") != "choice":
+        raise DecisionUnavailableError("Expected a candidate choice")
+    probs, best = answer.get("probabilities"), answer.get("choice")
+    if (not isinstance(probs, dict) or set(probs) != set(criteria)
+            or not isinstance(best, str) or best not in probs
+            or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in probs.values())
+            or not math.isclose(sum(probs.values()), 1.0, abs_tol=0.01)
+            or any(v >= probs[best] for k, v in probs.items() if k != best)):
+        raise DecisionUnavailableError("Invalid or ambiguous candidate probabilities")
+    confidence = answer.get("confidence", probs[best])
+    if type(confidence) not in (float, int) or not 0 <= confidence <= 1:
+        raise DecisionUnavailableError("Invalid decision confidence")
+    return best, probs, confidence
 
 
 def format_candidate_criteria(
@@ -106,22 +130,22 @@ def _direct_loopback_decide(
     base_url: str | None = None,
     timeout_s: float = 15.0,
 ) -> dict[str, Any]:
-    """Direct stdlib loopback inference against Ollama /v1/systemone."""
-    url = f"{base_url.rstrip('/') if base_url else 'http://127.0.0.1:11434'}/v1/systemone"
-    payload = {
-        "model": model,
-        "state": {"query": query_str, "context": "semcod-search"},
-        "questions": questions,
-        "keep_alive": 90,
-    }
+    """Query System One without proxying or following redirects."""
+    url = _loopback_origin(model, base_url) + "/v1/systemone"
+    payload = {"model": model, "questions": questions}
+    if model == "d1:2b":
+        payload["state"] = query_str
+    else:
+        payload.update(state={"query": query_str, "context": "semcod-search"}, keep_alive=90)
     req = urllib.request.Request(
         url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    with opener.open(req, timeout=timeout_s) as resp:
+        return json.loads(resp.read(1048576).decode("utf-8"))
 
 
 def d1_reranker(
@@ -131,7 +155,7 @@ def d1_reranker(
     timeout_s: float = 15.0,
     base_url: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Rerank candidates using local Liquid D1 (d1:3b) typed decision logprobs.
+    """Rerank candidates using local Liquid D1 typed decision logprobs.
 
     Returns candidate ranking dictionaries compatible with `validate_rerank_output`.
     Raises DecisionUnavailableError on connection failures, timeouts, or format issues.
@@ -146,7 +170,11 @@ def d1_reranker(
 
     questions = build_choice_question(query_str, candidate_payloads)
 
-    subllm_dec = _try_import_subllm()
+    if model not in {"d1:2b", "d1:3b"}:
+        raise DecisionUnavailableError("Unsupported D1 model")
+    if base_url is not None:
+        base_url = _loopback_origin(model, base_url)
+    subllm_dec = _try_import_subllm() if model == "d1:3b" else None
     raw = None
     if subllm_dec is not None:
         try:
@@ -176,11 +204,7 @@ def d1_reranker(
             logger.debug("Direct loopback decision failed: %s", exc)
             raise DecisionUnavailableError(f"d1 decision inference failed: {exc}") from exc
 
-    answers = raw.get("answers", {}) if isinstance(raw, dict) else {}
-    choice_ans = answers.get("candidate_choice", {}) if isinstance(answers, dict) else {}
-    probs = choice_ans.get("probabilities", {}) if isinstance(choice_ans, dict) else {}
-    best_id = choice_ans.get("choice")
-    conf = float(choice_ans.get("confidence", 0.0))
+    best_id, probs, conf = _choice_scores(raw, model, questions["candidate_choice"]["criteria"])
 
     rankings: list[dict[str, Any]] = []
     for c in candidate_payloads:
@@ -188,7 +212,7 @@ def d1_reranker(
         prob = float(probs.get(cid, 0.0))
         score = round(max(0.0, min(1.0, prob)), 4)
         is_best = bool(cid and cid == best_id)
-        reason = f"d1:3b logprob choice score={score:.4f} (best={is_best}, conf={conf:.3f})"
+        reason = f"{model} logprob choice score={score:.4f} (best={is_best}, conf={conf:.3f})"
         rankings.append({
             "id": cid,
             "score": score,

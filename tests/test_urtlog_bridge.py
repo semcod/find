@@ -83,8 +83,10 @@ def test_live_urtlog_d1_rerank_intent_and_registry_roundtrip(
         decision_adapter,
         "_direct_loopback_decide",
         lambda **kwargs: {
+            "model": "d1:2b",
             "answers": {
                 "candidate_choice": {
+                    "type": "choice",
                     "choice": "heyasa/willcore::willcore://willmux/windows/window.focus",
                     "confidence": 0.94,
                     "probabilities": {

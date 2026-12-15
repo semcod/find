@@ -243,3 +243,73 @@ class TestDecisionAdapter(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_find_defaults_to_a_verified_native_two_b(monkeypatch):
+    from subactor_search import decision_adapter as module
+    import json
+    from io import BytesIO
+
+    candidates = [{"id": "a"}, {"id": "b"}]
+    captured = []
+    def respond(req, timeout):
+        captured.append((req.full_url, json.loads(req.data)))
+        return BytesIO(json.dumps({
+            "model": "d1:2b",
+            "answers": {"candidate_choice": {
+                "type": "choice", "choice": "a", "confidence": 0.9,
+                "probabilities": {"a": 0.9, "b": 0.1},
+            }},
+        }).encode())
+
+    monkeypatch.setattr(module, "_try_import_subllm", lambda: None)
+    monkeypatch.setenv("URTLOG_D1_2B_URL", "http://127.0.0.1:18862")
+    monkeypatch.setattr(module.urllib.request, "build_opener", lambda *args: SimpleNamespace(open=respond))
+    monkeypatch.setattr(module.urllib.request, "urlopen", respond)
+    top = d1_reranker("search", candidates)[0]
+    assert top["score"] == 0.9 and "d1:2b" in top["reason"]
+    url, payload = captured[0]
+    assert url == "http://127.0.0.1:18862/v1/systemone"
+    assert payload["model"] == "d1:2b" and isinstance(payload["state"], str)
+    for url in ("http://example.org", "http://127.0.0.1@other", "http://localhost:20/redirect"):
+        with unittest.TestCase().assertRaises(DecisionUnavailableError):
+            d1_reranker("search", candidates, base_url=url)
+    assert len(captured) == 1
+
+
+def test_find_rejects_mislabelled_or_malformed_rankings(monkeypatch):
+    from subactor_search import decision_adapter as module
+
+    candidates = [{"id": "a"}, {"id": "b"}]
+    good = dict(type="choice", choice="a", probabilities={"a": 0.9, "b": 0.1})
+    monkeypatch.setattr(module, "_try_import_subllm", lambda: None)
+    for model, patch_answer in [
+        ("d1:3b", {}), (None, {}), ("d1:2b", {"probabilities": {"a": 1.0}}),
+        ("d1:2b", {"choice": "b"}), ("d1:2b", {"confidence": float("nan")}),
+        ("d1:2b", {"probabilities": {"a": 0.8, "b": 0.8}}),
+        ("d1:2b", {"probabilities": {"a": True, "b": False}}),
+    ]:
+        response = dict(model=model, answers={"candidate_choice": {**good, **patch_answer}})
+        monkeypatch.setattr(module, "_direct_loopback_decide", lambda **kw: response)
+        with unittest.TestCase().assertRaises(DecisionUnavailableError):
+            d1_reranker("search", candidates)
+
+
+def test_find_optional_imports_do_not_inject_workspace_paths(monkeypatch):
+    import builtins
+    import sys
+    from subactor_search import decision_adapter, intent_code
+
+    original_import = builtins.__import__
+    def no_plugins(name, *args, **kwargs):
+        if name in {"code2schema", "subllm.decisions"}:
+            raise ImportError(name)
+        return original_import(name, *args, **kwargs)
+
+    before = list(sys.path)
+    monkeypatch.setattr(sys, "path", list(before))
+    monkeypatch.setattr(builtins, "__import__", no_plugins)
+    monkeypatch.setattr(Path, "exists", lambda p: True)
+    assert intent_code._try_import_code2schema() is None
+    assert decision_adapter._try_import_subllm() is None
+    assert sys.path == before
