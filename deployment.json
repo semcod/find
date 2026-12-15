@@ -7,7 +7,7 @@
   "environment": "production",
   "source": {
     "ref": "search-main",
-    "repository": "https://github.com/semcod/search",
+    "repository": "https://github.com/semcod/find",
     "revision": "c1c93ca73a60e99f8853fb51e1ea2bd933c837db",
     "artifactDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "entrypoint": "src/subactor_search/autoupdate.py"
