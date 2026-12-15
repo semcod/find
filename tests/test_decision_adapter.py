@@ -221,7 +221,7 @@ class TestDecisionAdapter(unittest.TestCase):
         cands = [
             {
                 "id": "git_search",
-                "project": "semcod/search",
+                "project": "semcod/find",
                 "operation_uri": "dockuri://search/fts5",
                 "description": "FTS5 semantic code and ticket search engine",
                 "capabilities": ["search", "indexing"],
