@@ -285,8 +285,10 @@ def benchmark(db_path, rounds=5):
 
 
 def _resolve_version() -> str:
+    from .autoupdate import _search_distribution_name
+
     try:
-        return _pkg_version("subactor-search")
+        return _pkg_version(_search_distribution_name())
     except PackageNotFoundError:
         version_file = Path(__file__).resolve().parents[2] / "VERSION"
         if version_file.is_file():
@@ -303,7 +305,7 @@ def main(argv=None, *, prog="subactor-search"):
 
     parser = argparse.ArgumentParser(prog=prog)
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {_resolve_version()}")
-    parser.add_argument("--db", type=Path, default=default_db())
+    parser.add_argument("--db", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     index = commands.add_parser("index", help="Build/refresh the local fleet snapshot")
     index.add_argument("--root", type=Path, default=Path.home() / "github")
@@ -398,6 +400,8 @@ def main(argv=None, *, prog="subactor-search"):
     extract_cmd.add_argument("--toon", action="store_true")
     commands.add_parser("mcp", help="Run the read-only MCP stdio server")
     args = parser.parse_args(argv)
+    if args.db is None:
+        args.db = default_db(write=args.command in {"index", "index-intents"})
     try:
         if args.command == "index":
             def progress(project, count):
