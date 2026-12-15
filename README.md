@@ -1,8 +1,28 @@
-# Subactor Search
+# Semcod Find
 
-Lokalna wyszukiwarka projektów z katalogu ~/github/owner/project.
-Python 3.11+ i SQLite FTS5; bez zewnętrznych zależności runtime i bez klucza LLM.
-HOME subactor; SHAPE runtime_service; ADOPT wellmanifest/new-project oraz wellmanifest/docs.
+Pakiet `find` łączy lokalne wyszukiwanie projektów Semcod z biblioteką Dune.
+Wymaga Pythona 3.11 lub nowszego i SQLite z FTS5. Wyszukiwanie działa bez klucza LLM.
+
+## Instalacja i aktualizacja z Dune
+
+    python3 -m pip install --upgrade find
+    python3 -m find index --root ~/github
+    python3 -m find projects --pattern '*/*bench*'
+    subactor-search ask 'text:"uribench" limit:10'
+
+W Pythonie użyj `from find import ask, projects`. Działa również dotychczasowe
+`python3 -m subactor_search`. Instalacja pozostawia systemową komendę `find` bez zmian.
+Przy odczycie `--db` ma pierwszeństwo. Jeśli nie ustawiono `XDG_CACHE_HOME`
+i brakuje prywatnego indeksu, wyszukiwarka korzysta z istniejącego indeksu
+usługi w `$XDG_STATE_HOME/subactor-search/index.sqlite` (domyślnie
+`~/.local/state/subactor-search/index.sqlite`). Aby zaktualizować indeks
+usługi, wskaż go jawnie przez `--db` przed poleceniem `index`.
+
+Użytkownicy `find` 0.1.62 zachowują importy `dune` oraz polecenie `dune`.
+Źródłem modułów Dune jest wydanie 0.1.62. Zmiany obejmują importy wewnętrzne,
+obsługę wersji, logowanie i przykładową konfigurację. Dune korzysta z PyYAML,
+Pydantic 2 i Requests. Jeśli aplikacja bezpośrednio korzysta z innych
+zależności wcześniejszego wydania, zadeklaruj je we własnym projekcie.
 
 ## Uruchomienie
 

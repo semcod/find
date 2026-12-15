@@ -1,19 +1,26 @@
 [build-system]
-requires = ["setuptools>=68.2.2"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "subactor-search"
-version = "0.1.0"
+name = "find"
+dynamic = ["version"]
+readme = "README.md"
+license = "Apache-2.0"
 description = "Local evidence-backed project search with SQLite FTS5, DSL and Polish/English NL"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["PyYAML>=6,<7", "pydantic>=2.5,<3", "requests>=2.31,<3"]
 
 [project.scripts]
+dune = "dune.__main__:main"
 subactor-search = "subactor_search.__main__:main"
+
+[tool.setuptools.dynamic]
+version = {file = "VERSION"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["find", "subactor_search", "dune"]
 
 [tool.wellmanifest]
 standard = "0.20.162"

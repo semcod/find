@@ -1,0 +1,78 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-075",
+  "summary": "Publish Semcod Search as the find distribution with its compatibility CLI (#86)",
+  "workstream": "governance",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-075/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "README.md",
+    "pyproject.toml"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "fd0fb2b9e5a17ea26f642c0c955eff1260be426b",
+    "targetBranch": "main",
+    "outcome": "Publish Semcod Search as the find distribution with its compatibility CLI (#86)",
+    "nonGoals": [
+      "No system find executable, Dune source changes, or permission changes."
+    ],
+    "complexity": "L",
+    "estimatedMinutes": 24,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 3,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 3
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Publish Semcod Search as the find distribution with its compatibility CLI (#86)",
+      "components": [
+        {
+          "name": "find-distribution",
+          "paths": [
+            "pyproject.toml",
+            "README.md"
+          ]
+        }
+      ],
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "responsibilityChanges": false,
+      "rollback": "Revert this ticket through protected review before publishing.",
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      }
+    },
+    "runtimeDependencies": [
+      "PyYAML",
+      "pydantic",
+      "requests"
+    ],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "python -m pytest -q tests/test_find_cli.py tests/test_cli_version.py",
+          "./project/governance-check.sh --base main --head HEAD"
+        ],
+        "evidence": "Verify CLI queries and identity without changing system find. Validate with OneDev and an independent reviewer."
+      }
+    ]
+  }
+}
