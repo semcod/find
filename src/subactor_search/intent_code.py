@@ -17,33 +17,13 @@ from .intent_adapters import adapt_code_intents_to_records
 
 logger = logging.getLogger(__name__)
 
-# Search paths for autogrammar/code2schema
-CODE2SCHEMA_CANDIDATE_PATHS = [
-    Path("/home/tom/github/autogrammar/code2schema"),
-    Path(__file__).resolve().parent.parent.parent.parent / "autogrammar" / "code2schema",
-]
-
-
 def _try_import_code2schema():
-    """Attempt to import code2schema, adding candidate path if needed."""
+    """Only import optional packages installed on the caller's Python path."""
     try:
         import code2schema  # type: ignore
-        return code2schema
     except ImportError:
-        pass
-
-    for candidate in CODE2SCHEMA_CANDIDATE_PATHS:
-        if candidate.exists() and (candidate / "code2schema").exists():
-            import sys
-            candidate_str = str(candidate)
-            if candidate_str not in sys.path:
-                sys.path.insert(0, candidate_str)
-            try:
-                import code2schema  # type: ignore
-                return code2schema
-            except ImportError:
-                continue
-    return None
+        return None
+    return code2schema
 
 
 def _classify_cqrs_role(name: str, docstring: str | None, calls: list[str]) -> str:

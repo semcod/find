@@ -336,8 +336,8 @@ def main(argv=None, *, prog="subactor-search"):
     intent.add_argument("--mode", choices=["auto", "dsl", "nl"], default="auto")
     intent.add_argument("--io", choices=["declared", "inferred"], help="Filter by declared-only or allow inferred I/O")
     intent.add_argument("--rerank", action="store_true", help="Enable bounded LLM reranking for candidate ordering")
-    intent.add_argument("--model", default=None, help="Model checkpoint for decision reranking (e.g. d1:3b)")
-    intent.add_argument("--reranker", choices=["none", "d1", "d1:3b", "liquid", "system-one"], default=None, help="Reranker backend")
+    intent.add_argument("--model", default=None, help="Model checkpoint for decision reranking (e.g. d1:2b)")
+    intent.add_argument("--reranker", choices=["none", "d1", "d1:2b", "d1:3b", "liquid", "system-one"], default=None, help="Reranker backend")
     intent.add_argument("--limit", type=int, default=None, help="Max results (1..50)")
     intent.add_argument("--json", action="store_true")
     intent.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
@@ -395,7 +395,7 @@ def main(argv=None, *, prog="subactor-search"):
     extract_cmd.add_argument("--stage", choices=["extract", "validate", "generate", "execute"], help="Filter by pipeline stage")
     extract_cmd.add_argument("--query", "-q", help="Optional intent query to score and rank extracted functions")
     extract_cmd.add_argument("--rerank", action="store_true", help="Rerank extracted functions using Liquid D1 decision adapter")
-    extract_cmd.add_argument("--model", default="d1:3b", help="Model name for decision reranking (default: d1:3b)")
+    extract_cmd.add_argument("--model", default="d1:2b", help="Model name for decision reranking (default: d1:2b)")
     extract_cmd.add_argument("--json", action="store_true")
     extract_cmd.add_argument("--toon", action="store_true")
     commands.add_parser("mcp", help="Run the read-only MCP stdio server")
@@ -446,10 +446,10 @@ def main(argv=None, *, prog="subactor-search"):
         elif args.command == "intent":
             rerank_fn = None
             req_model = getattr(args, "model", None)
-            if getattr(args, "reranker", None) in ("d1", "d1:3b", "liquid", "system-one"):
+            if getattr(args, "reranker", None) in ("d1", "d1:2b", "d1:3b", "liquid", "system-one"):
                 from .decision_adapter import d1_reranker
                 rerank_fn = d1_reranker
-                req_model = req_model or "d1:3b"
+                req_model = req_model or ("d1:3b" if args.reranker == "d1:3b" else "d1:2b")
             result = search_intents(args.db, args.query, args.mode, io=args.io, rerank=args.rerank, rerank_fn=rerank_fn, limit=args.limit, **({"model": req_model} if req_model else {}))
             if args.toon:
                 print(format_intent_toon(result))
@@ -610,7 +610,7 @@ def main(argv=None, *, prog="subactor-search"):
                         }
                         for i, r in enumerate(records[:64])
                     ]
-                    rankings = d1_reranker(user_q, cands, model=getattr(args, "model", "d1:3b") or "d1:3b")
+                    rankings = d1_reranker(user_q, cands, model=args.model)
                     score_map = {rk["id"]: rk for rk in rankings}
                     for c in cands:
                         rk = score_map.get(c["id"])
