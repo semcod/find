@@ -35,4 +35,4 @@ Initial planned-scope estimate; advisory only, not execution or merge approval.
 Diagnostics: RADAR-ACCEPTANCE-MISSING, RADAR-BUDGET-EXCEEDED.
 <!-- ticket-radar:end -->
 
-The repository identity gate requires .governance/required-checks.json to match the current origin. Publish documentation and deployment first. Follow up under the renamed identity for the check instance.
+OneDev DOCS_ADOPTION and GOV-SYNC-001 require both check instances to match the current origin. Publish only the deployment source reference here. Follow up under the renamed identity for both instances.
