@@ -130,7 +130,7 @@ def test_live_urtlog_d1_rerank_intent_and_registry_roundtrip(
 
     # Verify events stored in UrtLogStore
     urtlog_mod = importlib.import_module("urtlog")
-    with urtlog_mod.UrtClient(state_dir, source="subactor-search", repository="semcod/search") as client:
+    with urtlog_mod.UrtClient(state_dir, source="subactor-search", repository="semcod/find") as client:
         ctx = urtlog_mod.AccessContext(
             "heyasa",
             roles=frozenset({"assistant"}),
@@ -141,7 +141,7 @@ def test_live_urtlog_d1_rerank_intent_and_registry_roundtrip(
         intent_rows = client.store.query(ctx, source="subactor-search", op_prefix="op/search/subactor/intent/")
     assert len(d1_rows) >= 1
     assert len(intent_rows) >= 1
-    assert d1_rows[0]["repository"] == "semcod/search"
+    assert d1_rows[0]["repository"] == "semcod/find"
 
 
 def test_load_urtlog_candidates_filters_observed_and_expired(
@@ -154,7 +154,7 @@ def test_load_urtlog_candidates_filters_observed_and_expired(
     monkeypatch.setenv("URTLOG_STATE_DIR", str(state_dir))
     urtlog_mod = importlib.import_module("urtlog")
 
-    with urtlog_mod.UrtClient(state_dir, source="subactor-search", repository="semcod/search") as client:
+    with urtlog_mod.UrtClient(state_dir, source="subactor-search", repository="semcod/find") as client:
         client.registry.upsert(
             urtlog_mod.RegistryEntry(
                 entry_id="heyasa:valid:op",

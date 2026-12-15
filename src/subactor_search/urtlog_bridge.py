@@ -80,7 +80,7 @@ def _register_operation_uri(
             available=True,
             canonical=True,
             revision="observed",
-            metadata={"project": project, "source": "semcod/search"},
+            metadata={"project": project, "source": "semcod/find"},
         )
         client.registry.upsert(entry)
         return True
@@ -110,7 +110,7 @@ def maybe_emit_d1_rerank(
     at_us = _now_us()
     event_id = f"search-d1-{at_us}"
     try:
-        with mod.UrtClient(target_dir, source="subactor-search", repository="semcod/search") as client:
+        with mod.UrtClient(target_dir, source="subactor-search", repository="semcod/find") as client:
             top_rankings = [
                 {
                     "id": str(r.get("id", "")),
@@ -157,7 +157,7 @@ def maybe_emit_d1_rerank(
                     ),
                 ),
                 status="succeeded",
-                repository="semcod/search",
+                repository="semcod/find",
                 actor="agent:subactor-search",
                 sensitivity="internal",
                 owner_principal="agent:subactor-search",
@@ -207,7 +207,7 @@ def maybe_emit_intent_search(
     at_us = _now_us()
     event_id = f"search-intent-{at_us}"
     try:
-        with mod.UrtClient(target_dir, source="subactor-search", repository="semcod/search") as client:
+        with mod.UrtClient(target_dir, source="subactor-search", repository="semcod/find") as client:
             results = result.get("results") or []
             registered_uris = 0
             discovered_uris: list[str] = []
@@ -251,7 +251,7 @@ def maybe_emit_intent_search(
                     ),
                 ),
                 status=status_str,
-                repository="semcod/search",
+                repository="semcod/find",
                 actor="agent:subactor-search",
                 sensitivity="internal",
                 owner_principal="agent:subactor-search",
@@ -322,7 +322,7 @@ def load_urtlog_candidates(
         # urtlog >= 0.4.0 excludes kind='uri' rows when only_available=True;
         # query with only_available=False for uri/None and filter observed:/expired locally.
         only_avail = kind not in {None, "uri"}
-        with mod.UrtClient(target_dir, source="subactor-search", repository="semcod/search") as client:
+        with mod.UrtClient(target_dir, source="subactor-search", repository="semcod/find") as client:
             rows = client.registry.search(
                 ctx,
                 kind=kind,

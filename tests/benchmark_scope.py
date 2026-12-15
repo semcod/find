@@ -25,7 +25,7 @@ QUERIES = [
     "org:semcod topic:tests limit:5",
     "org:subactor topic:install limit:5",
     "org:autogrammar text:python limit:5",
-    "project:semcod/search topic:tests limit:5",
+    "project:semcod/find topic:tests limit:5",
     "org:semcod lang:Python topic:tests limit:5",
     "project:semcod/* topic:tasks limit:5",
     "text:sqlite limit:5",
