@@ -64,3 +64,51 @@ def test_update_check_uses_the_installed_search_distribution(tmp_path, monkeypat
     monkeypatch.setattr(autoupdate, "_spawn_detached_check", lambda *args: checks.append(args))
     autoupdate.check_for_updates()
     assert checks == [(expected, "1.0", tmp_path / expected / "update_check.json")]
+
+
+def test_reads_use_service_index_without_redirecting_writes(tmp_path, monkeypatch):
+    from subactor_search.storage import default_db
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    cache = tmp_path / ".cache/subactor-search/index.sqlite"
+    service = tmp_path / "state/subactor-search/index.sqlite"
+    assert default_db() == cache
+    service.parent.mkdir(parents=True)
+    service.touch()
+    assert default_db() == service
+    assert default_db(write=True) == cache
+    cache.parent.mkdir(parents=True)
+    cache.touch()
+    assert default_db() == cache
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "isolated"))
+    assert default_db() == tmp_path / "isolated/subactor-search/index.sqlite"
+
+
+def test_find_implicit_read_and_explicit_database(tmp_path, monkeypatch):
+    from subactor_search.__main__ import main
+    from subactor_search import __main__ as cli
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("NO_AUTOUPDATE", "1")
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    service = tmp_path / ".local/state/subactor-search/index.sqlite"
+    service.parent.mkdir(parents=True)
+    service.touch()
+    paths = []
+    monkeypatch.setattr(cli, "status", lambda db: paths.append(db) or {})
+    main(["status"])
+    main(["--db", str(tmp_path / "other.sqlite"), "status"])
+    assert paths == [service, tmp_path / "other.sqlite"]
+    monkeypatch.setattr(cli, "index_fleet", lambda db, *a, **k: paths.append(db) or {"failed": []})
+    monkeypatch.setattr(cli, "index_intents", lambda db, *a, **k: paths.append(db) or {"failed": []})
+    main(["index", "--skip-intents"])
+    main(["index-intents"])
+    assert paths[2:] == [tmp_path / ".cache/subactor-search/index.sqlite"] * 2
+
+
+def test_cli_version_uses_search_metadata(monkeypatch):
+    from subactor_search import __main__ as cli
+    monkeypatch.setattr(autoupdate, "_search_distribution_name", lambda: "find")
+    monkeypatch.setattr(cli, "_pkg_version", {"find": "1.0.0", "subactor-search": "0.1.0"}.__getitem__)
+    assert cli._resolve_version() == "1.0.0"

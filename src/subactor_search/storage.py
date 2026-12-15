@@ -7,9 +7,17 @@ from pathlib import Path
 SCHEMA_VERSION = 1
 
 
-def default_db():
-    base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    return base / "subactor-search" / "index.sqlite"
+def default_db(*, write=False):
+    """Reuse the local service index for reads when no personal cache is selected."""
+    cache_home = os.environ.get("XDG_CACHE_HOME")
+    base = Path(cache_home) if cache_home else Path.home() / ".cache"
+    cache = base / "subactor-search" / "index.sqlite"
+    if write or cache_home or cache.exists():
+        return cache
+    state_home = os.environ.get("XDG_STATE_HOME")
+    state = Path(state_home) if state_home else Path.home() / ".local" / "state"
+    service = state / "subactor-search" / "index.sqlite"
+    return service if service.is_file() else cache
 
 
 def connect(path, *, write=False):
