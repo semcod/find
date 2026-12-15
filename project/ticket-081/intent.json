@@ -1,0 +1,76 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-081",
+  "summary": "Bind the Semcod Find acceptance analysis and index to the renamed owner (#86)",
+  "workstream": "integration",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-081/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "docs/README.md",
+    "docs/analysis/acceptance.md"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [
+    "ticket-080"
+  ],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "3895f9286105a5434f7de59c24af8a9e09ff1cca",
+    "targetBranch": "main",
+    "outcome": "Bind the Semcod Find acceptance analysis and index to the renamed owner (#86)",
+    "nonGoals": [
+      "No system find executable, Dune source changes, or permission changes."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 24,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 5,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Bind the Semcod Find acceptance analysis and index to the renamed owner (#86)",
+      "components": [
+        {
+          "name": "find-acceptance",
+          "paths": [
+            "docs/analysis/acceptance.md",
+            "docs/README.md"
+          ]
+        }
+      ],
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "responsibilityChanges": false,
+      "rollback": "Revert this ticket through protected review before publishing.",
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      }
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "./project/governance-check.sh --base main --head HEAD",
+          "git diff --check"
+        ],
+        "evidence": "Follow the repository rename in ticket-080, preserving historical evidence and documenting verified Dune compatibility and public installation."
+      }
+    ]
+  }
+}

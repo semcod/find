@@ -3,38 +3,41 @@
   "schema": "wellmanifest.docs/document/v1",
   "id": "acceptance",
   "kind": "analysis",
-  "version": 7,
-  "title": "Semcod Search: implementacja, bieżące zadania i odbiór",
+  "version": 8,
+  "title": "Semcod Find i zgodność z Dune",
   "status": "implemented",
-  "owner": "semcod/search",
+  "owner": "semcod/find",
   "created": "2026-09-09",
-  "updated": "2026-10-11",
-  "review_after": "2026-11-11",
-  "source_revision": "6455767f40ecf89ae39a48d8a7c29fc96105f9cb",
+  "updated": "2026-12-16",
+  "review_after": "2027-03-16",
+  "source_revision": "6ad6c6e568695981aaf886d310276bbc75d91678",
   "affected_repositories": [
-    "semcod/search"
+    "semcod/find"
   ],
   "evidence": [
-    "repo://semcod/search/3dcd061571a8cb78d2c98e8fcab7da2f32b9d5ac/subactor_search",
-    "repo://semcod/search/3f8db992455df41a037948f14b77c641924f6810/test_search.py",
+    "repo://semcod/find/3dcd061571a8cb78d2c98e8fcab7da2f32b9d5ac/subactor_search",
+    "repo://semcod/find/3f8db992455df41a037948f14b77c641924f6810/test_search.py",
     "https://www.sqlite.org/fts5.html",
-    "repo://semcod/search/a06e6a6b14fba0e3be085e985e4107728b521939/tests/intent_acceptance.py",
-    "https://github.com/semcod/search/pull/18",
-    "https://github.com/semcod/search/issues/21",
-    "https://github.com/semcod/search/pull/23",
-    "https://github.com/semcod/search/pull/26",
+    "repo://semcod/find/a06e6a6b14fba0e3be085e985e4107728b521939/tests/intent_acceptance.py",
+    "https://github.com/semcod/find/pull/18",
+    "https://github.com/semcod/find/issues/21",
+    "https://github.com/semcod/find/pull/23",
+    "https://github.com/semcod/find/pull/26",
     "https://github.com/semcod/planfile/pull/162",
     "https://github.com/subactor/reflex/pull/17",
     "https://github.com/subactor/onedev-agent/pull/469",
-    "https://github.com/semcod/search/pull/61",
-    "https://github.com/semcod/search/pull/62",
-    "https://github.com/semcod/search/pull/63"
+    "https://github.com/semcod/find/pull/61",
+    "https://github.com/semcod/find/pull/62",
+    "https://github.com/semcod/find/pull/63",
+    "https://github.com/semcod/find/issues/86",
+    "https://github.com/semcod/find/pull/101",
+    "https://pypi.org/project/find/0.2.0/"
   ],
   "scope": "repository"
 }
 ---
 
-# Semcod Search: implementacja i odbiór lokalny
+# Semcod Find i zgodność z Dune
 
 <!-- docs:section question -->
 ## Pytanie
@@ -45,7 +48,7 @@ przez DSL i język naturalny, zachowując źródła oraz widoczne granice wiedzy
 <!-- docs:section scope -->
 ## Zakres
 
-Właścicielem indeksu i interfejsów jest semcod/search. Repozytoria źródłowe
+Właścicielem indeksu i interfejsów jest semcod/find. Repozytoria źródłowe
 pozostają właścicielami kodu i deklaracji. Indeks SQLite jest pochodną,
 odtwarzalną pamięcią podręczną. Obejmuje bezpośrednie katalogi owner/project
 we wskazanym root, także katalogi bez Git. Dowiązania są pomijane. Checkout Git rozpoznany w skanowanym katalogu
@@ -84,7 +87,7 @@ snapshot z błędem aktualizacji. Zapytanie ma limit SQL 12 sekund i maksymalnie
 
 source_revision wskazuje scalony commit aktualnej implementacji. Historyczny
 pomiar poniżej zachowuje własny identyfikator poddrzewa src. Aktualizacja
-[PR #10](https://github.com/semcod/search/pull/10) przeszła 34 testy i 7 subtestów;
+[PR #10](https://github.com/semcod/find/pull/10) przeszła 34 testy i 7 subtestów;
 status indeksu pokazuje świeżość, błędy odświeżania i rodzaje checkoutów.
 Dokładny kod można odczytać przez:
 
@@ -119,7 +122,23 @@ To sekwencyjny pomiar bibliotek na gotowym indeksie; nie pomiar cold-start,
 wydajności pod obciążeniem ani jakości semantycznej wszystkich możliwych pytań.
 
 <!-- docs:section facts -->
-## Fakty: interfejs i kontrakt
+## Interfejs i wyniki odbioru
+
+### Migracja do Semcod Find w grudniu 2026 r.
+
+Repozytorium [semcod/find](https://github.com/semcod/find) zachowało identyfikator
+GitHub 1363084640. Dawna nazwa `semcod/search` występuje w historycznych pomiarach.
+W [wydaniu 0.2.0](https://pypi.org/project/find/0.2.0/) biblioteka udostępnia
+`from find import ask, projects`. W terminalu działają `python -m find`,
+`subactor-search` i wcześniejsze polecenie `dune`. Systemowe `find` pozostaje bez zmian.
+
+Sprawdzono aktualizację z wersji 0.1.62 na Pythonie 3.11, instalację z PyPI
+na Pythonie 3.12 i nową instalację na Pythonie 3.13. W każdym środowisku
+zaimportowano dziesięć modułów Dune. Dla zapytania `text:"uribench" limit:20`
+odpowiedź i dwadzieścia wyników były identyczne z wynikiem wcześniejszego CLI
+uruchomionego na tym samym indeksie.
+
+### Wcześniejsze pomiary i kontrakty
 
 CLI udostępnia index, ask, projects, status, benchmark, serve, outdated.
 Wbudowany serwer MCP udostępnia narzędzia wyszukiwania oraz audyt przestarzałych zależności (`check_outdated_dependencies`).
@@ -171,7 +190,7 @@ Profile package.json i pyproject.toml są parsowane strukturalnie.
 
 Wersja 4 dodaje warstwę możliwości do istniejącego Search. Osobny projekt
 `subactor/search-intent` powielałby discovery, SQLite, cytowanie oraz CLI/HTTP/MCP;
-w tym wdrożeniu właścicielem tych odpowiedzialności pozostaje `semcod/search`.
+w tym wdrożeniu właścicielem tych odpowiedzialności pozostaje `semcod/find`.
 Nie dodano zależności runtime. Integracje są adapterami wersjonowanych formatów,
 bez importowania ani uruchamiania kodu analizowanych repozytoriów.
 
@@ -262,7 +281,7 @@ Receipt lokalnego odbioru: SHA-256 `6d1409c4d64badc1911411f9b2c184dce46bfbb721ac
 
 **Historyczny wynik audytu wersji 5: synchronizacja częściowo poprawna.** Tworzenie, brak duplikatów i zamykanie issue z lokalnego `done` działają. Zdalne zamknięcie issue ujawniło opisany poniżej defekt importu; lokalny rekord odzyskano. Wersja 6 poniżej opisuje wdrożenie istniejącej poprawki i powtórny odbiór.
 
-Początkowo lokalny Planfile nie miał skonfigurowanej integracji GitHub. Dodano przez jego CLI `integrations.github.repo=semcod/search`. Selektywne wysłanie STARTER-009..013 utworzyło [Issues 13–17](https://github.com/semcod/search/issues?q=is%3Aissue+label%3Aplanfile). Powtórna wysyłka nie utworzyła duplikatów. Pobranie `--direction from --managed-only` zaktualizowało te same pięć zgłoszeń i nie utworzyło nowych lokalnych ticketów. Lokalna zmiana STARTER-012 na done zamknęła [issue 16](https://github.com/semcod/search/issues/16); stan CLOSED odczytano ponownie z GitHub.
+Początkowo lokalny Planfile nie miał skonfigurowanej integracji GitHub. Dodano przez jego CLI `integrations.github.repo=semcod/search`. Selektywne wysłanie STARTER-009..013 utworzyło [Issues 13–17](https://github.com/semcod/find/issues?q=is%3Aissue+label%3Aplanfile). Powtórna wysyłka nie utworzyła duplikatów. Pobranie `--direction from --managed-only` zaktualizowało te same pięć zgłoszeń i nie utworzyło nowych lokalnych ticketów. Lokalna zmiana STARTER-012 na done zamknęła [issue 16](https://github.com/semcod/find/issues/16); stan CLOSED odczytano ponownie z GitHub.
 
 | Planfile | GitHub | Zakres |
 | --- | --- | --- |
@@ -387,20 +406,20 @@ Wersja 4 dokumentuje implementację ticket-013 (PR18), a wcześniejsze pomiary w
 
 Po scaleniu PR19 GitHub zamknął issue #13. Selektywny import do Planfile ogłosił powodzenie, ale zapisał w STARTER-009 status `closed`. Następne `ticket list --format json` pominęło rekord, ponieważ `Ticket.status` dopuszcza `open`, `in_progress`, `review`, `done`, `blocked`, `canceled`, `failed`. Także `ticket update --status done` nie odnalazło niepoprawnego rekordu. To przypadek inny niż przetestowana wcześniej zmiana lokalne `done` → GitHub `closed`.
 
-Przyczyna w zainstalowanym Planfile 0.1.126: `planfile/sync/operations.py`, funkcja `_update_local_ticket`, przepisuje `ext_data["status"]` bez normalizacji do modelu lokalnego. Zarejestrowano STARTER-015 i [GitHub issue #21](https://github.com/semcod/search/issues/21). Wymagany test regresji: zdalne zamknięcie → lokalne `done`, walidacja po zapisie, powtórzony import; zachowanie rozróżnienia `canceled`/`failed`, jeżeli jest znane.
+Przyczyna w zainstalowanym Planfile 0.1.126: `planfile/sync/operations.py`, funkcja `_update_local_ticket`, przepisuje `ext_data["status"]` bez normalizacji do modelu lokalnego. Zarejestrowano STARTER-015 i [GitHub issue #21](https://github.com/semcod/find/issues/21). Wymagany test regresji: zdalne zamknięcie → lokalne `done`, walidacja po zapisie, powtórzony import; zachowanie rozróżnienia `canceled`/`failed`, jeżeli jest znane.
 
 Odzyskanie było ograniczone do STARTER-009: zachowano kopię wadliwego YAML, uzyskano `Store.mutation_lock`, zmieniono status na `done`, zweryfikowano model i zapisano przez atomowy writer Planfile wraz z cache. Ponowny odczyt CLI zwrócił prawidłowy rekord. Nie zmieniono kodu ani wersji zainstalowanego Planfile; błąd może wrócić przy kolejnym imporcie takiego zamknięcia. Do czasu poprawki należy weryfikować lokalne statusy po imporcie zdalnych zamknięć.
 
 Receipt odzyskania: SHA-256 `2825eec4b48d841fb4cf71179d43f28ea43d942fa0f4209bb13c6a1ad47de5b7`. YAML przed: `f044c6e2807069270cfa50d20c7ca296707af1216ffd47660a1663d7c504caa5`; po: `ad5c8257da0b10add6986cfdf96608ff7c557de804c38c0bbe9d3e43e3f92243`. Surowe dane pozostają w prywatnym recovery.
 
-W czasie publikacji znaleziono także mylący skrót błędu OneDev: publiczny status wskazywał wcześniejsze, nieblokujące `STD-PACK-MISSING`, podczas gdy właściwym błędem dokumentu był `DOCS_SCOPE`. Zakres dokumentu poprawiono i chronione CI przeszło. Ulepszenie diagnostyki CI zapisano jako STARTER-014 / [issue #20](https://github.com/semcod/search/issues/20).
+W czasie publikacji znaleziono także mylący skrót błędu OneDev: publiczny status wskazywał wcześniejsze, nieblokujące `STD-PACK-MISSING`, podczas gdy właściwym błędem dokumentu był `DOCS_SCOPE`. Zakres dokumentu poprawiono i chronione CI przeszło. Ulepszenie diagnostyki CI zapisano jako STARTER-014 / [issue #20](https://github.com/semcod/find/issues/20).
 
 Wersja 5 uzupełnia historyczny odbiór wersji 4; nie zmienia implementacji wyszukiwarki ani jej pomiarów. Ostatecznie utworzono siedem powiązań STARTER-009..015 ↔ issues #13, #14, #15, #16, #17, #20, #21. Wyszukiwarka i jej dokumentacja są dostarczone; poprawki starego parsera, FTS, Reflex, diagnostyki CI oraz importu Planfile pozostają osobnymi zgłoszeniami.
 
 
 ### Naprawy i wdrożenie — wersja 6, ticket-016/017/018
 
-[PR23](https://github.com/semcod/search/pull/23) został scalony przez niezależny
+[PR23](https://github.com/semcod/find/pull/23) został scalony przez niezależny
 Validator po sukcesie OneDev. Kod: `cc10f4b4640f2758e2f429bec477a19a503f4f03`;
 merge: `e86ebee6d2d2d1c55226e723ae5af1c7831af763`. Generyczne nazwy DSL, Python,
 search i projekty nie przechwytują już zakresu starego NL. Pełny owner/repo
@@ -416,7 +435,7 @@ Regresje porównują kolejność z wcześniejszym algorytmem dla wszystkich pozi
 też cytat podczas równoczesnej zmiany źródła.
 
 Dodatkowa regresja ujawniła, że optymalizacja `topic:tasks` pomijała jawne
-`kind:docs` i `kind:code`. [PR26](https://github.com/semcod/search/pull/26)
+`kind:docs` i `kind:code`. [PR26](https://github.com/semcod/find/pull/26)
 ograniczył prefiks ścieżki do `kind:task`. Kod `29adebac8e967378be93b20a10ffa3914be60c37`
 przeszedł **48 testów i 49 podtestów**, chronione CI i niezależną ocenę;
 merge `2da6ae775de98a2ff2294176e0dc9f884693ef63` z 17:12:16 UTC.
@@ -476,7 +495,7 @@ Ich pliki zachowano. Istniejące snapshoty pozostają oznaczone jako stare;
 nowy nieczytelny katalog nie dostaje fałszywego rekordu Git. Błąd nazywa się
 `git_metadata_unavailable`. Naprawa lub wycofanie tych checkoutów wymaga
 potwierdzenia właściciela, stanu pracy i dowodów odzyskania. Dalsze działanie
-zapisano w STARTER-016 / [issue24](https://github.com/semcod/search/issues/24).
+zapisano w STARTER-016 / [issue24](https://github.com/semcod/find/issues/24).
 
 Po pełnym skanie przywrócono zakres 300 plików / 4 MiB dla semcod, subactor
 i autogrammar. Skan tekstowy obserwowany o 16:45:09 UTC trwał 142.720 s;
@@ -582,7 +601,7 @@ Planfile STARTER-010/011/013/015/017 odpowiadają zamkniętym issues
 STARTER-016 / issue24 pozostaje otwarte: cztery katalogi wymagają uzgodnienia
 właściciela przed naprawą albo wycofaniem. Zachowano ich dane i wcześniejsze
 niezatwierdzone zmiany w podstawowych checkoutach.
-STARTER-018 / [issue27](https://github.com/semcod/search/issues/27) zapisuje
+STARTER-018 / [issue27](https://github.com/semcod/find/issues/27) zapisuje
 niestabilny test kwoty cache OneDev: rzeczywisty TTL 15 s może wygasnąć
 między asercjami pod obciążeniem dysku. W serii względem bazy `e8ac7d2`
 1598 testów przeszło, ten jeden zgłosił dodatkowe wywołanie. Dalsza naprawa
