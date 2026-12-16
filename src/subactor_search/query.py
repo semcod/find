@@ -283,6 +283,51 @@ SYNONYMS = {
 }
 
 
+# Only expand measurement vocabulary after a natural-language query misses.
+# Literal DSL terms and the ordinary first pass must retain their exact meaning.
+_MEASUREMENTS = {
+    "benchmark": ("benchmarks",), "benchmarku": ("benchmark", "benchmarks"),
+    "benchmarki": ("benchmark", "benchmarks"), "benchmarkow": ("benchmark", "benchmarks"),
+    "mierzyc": ("measure", "measurement", "measurements"),
+    "pomiar": ("measurement",), "pomiary": ("measurements",),
+    "wydajnosc": ("performance",), "wydajnosci": ("performance",),
+    "powtarzalnie": ("repeatable", "reproducible"), "poprawnosc": ("correctness",),
+    "porownuje": ("compares", "comparison", "benchmark"),
+    "porownanie": ("comparison", "benchmark"),
+}
+_MEASUREMENT_CONTEXT = {
+    "modele": ("model", "models"), "modeli": ("model", "models"),
+    "rejestru": ("registry",), "rejestr": ("registry",),
+    "adresowanych": ("addressable",), "anomalii": ("anomaly", "anomalies"),
+    "dopasowaniem": ("matcher", "matching"), "komponentow": ("components",),
+    "wynikow": ("results",), "decyzyjnych": ("decision",),
+    "kodu": ("code",), "generowania": ("generation", "generating"),
+    "refaktoryzacji": ("refactoring", "refactor"),
+}
+
+
+def _word_clause(word, extra=()):
+    choices = (word, *SYNONYMS.get(fold(word), ()), *extra)
+    return "(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in choices) + ")"
+
+
+def fallback_expressions(query):
+    """Try translated conjunctions before admitting partial matches."""
+    words = re.findall(r"\w+", query.text)[:24]
+    if len(words) < 2 or " OR " in query.text:
+        return
+    if query.mode == "nl" and any(w in _MEASUREMENTS for w in words):
+        terms = [
+            _word_clause(w, _MEASUREMENTS.get(w, _MEASUREMENT_CONTEXT.get(w, ())))
+            for w in words if w not in {"chce", "szukam"}
+        ]
+        yield " AND ".join(terms)
+        if len(terms) > 1:
+            yield " OR ".join(terms)
+    else:
+        yield match_expression(query, relaxed=True)
+
+
 def match_expression(query, relaxed=False):
     if not query.text and query.topic:
         return " OR ".join('"' + word + '"' for word in TOPICS[query.topic].split())
@@ -294,20 +339,14 @@ def match_expression(query, relaxed=False):
         clause_terms = []
         for part in or_parts:
             sub_words = re.findall(r"\w+", part, re.UNICODE)[:12]
-            sub_terms = []
-            for word in sub_words:
-                choices = [word] + SYNONYMS.get(fold(word), [])
-                sub_terms.append("(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in choices) + ")")
+            sub_terms = [_word_clause(word) for word in sub_words]
             if sub_terms:
                 clause_terms.append("(" + " AND ".join(sub_terms) + ")")
         if clause_terms:
             return " OR ".join(clause_terms)
 
     words = re.findall(r"\w+", query.text, re.UNICODE)[:24]
-    terms = []
-    for word in words:
-        choices = [word] + SYNONYMS.get(fold(word), [])
-        terms.append("(" + " OR ".join('"' + w.replace('"', '""') + '"' for w in choices) + ")")
+    terms = [_word_clause(word) for word in words]
     if not terms:
         if query.topic:
             return " OR ".join('"' + word + '"' for word in TOPICS[query.topic].split())
