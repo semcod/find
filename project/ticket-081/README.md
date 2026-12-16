@@ -34,3 +34,11 @@ Initial planned-scope estimate; advisory only, not execution or merge approval.
 
 Diagnostics: RADAR-ACCEPTANCE-MISSING, RADAR-BUDGET-EXCEEDED.
 <!-- ticket-radar:end -->
+
+## Delivery dependency
+
+The allocator reserved this ticket on main at `6ad6c6e568695981aaf886d310276bbc75d91678`. PR #103
+(`3895f9286105a5434f7de59c24af8a9e09ff1cca`) is the prerequisite for the documentation owner change.
+Review the documentation diff against that branch while the dependency is open.
+Publication to main requires the verified prerequisite and independent checks
+on the resulting head and current main.

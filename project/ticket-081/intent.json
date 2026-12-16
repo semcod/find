@@ -25,7 +25,7 @@
   "conflictsWith": [],
   "integrationTicket": null,
   "delivery": {
-    "acceptedBaseSha": "3895f9286105a5434f7de59c24af8a9e09ff1cca",
+    "acceptedBaseSha": "6ad6c6e568695981aaf886d310276bbc75d91678",
     "targetBranch": "main",
     "outcome": "Bind the Semcod Find acceptance analysis and index to the renamed owner (#86)",
     "nonGoals": [
