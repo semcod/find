@@ -1,5 +1,5 @@
 {
-  "repository": "semcod/search",
+  "repository": "semcod/find",
   "requiredChecks": [
     {
       "name": "governance / remote lifecycle",

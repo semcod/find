@@ -1,0 +1,74 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-080",
+  "summary": "Match documentation and required checks to renamed Semcod Find (#86)",
+  "workstream": "governance",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-080/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    ".governance/docs.json",
+    ".governance/required-checks.json"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "6ad6c6e568695981aaf886d310276bbc75d91678",
+    "targetBranch": "main",
+    "outcome": "Match documentation and required checks to renamed Semcod Find (#86)",
+    "nonGoals": [
+      "No system find executable, Dune source changes, or permission changes."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 24,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 5,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Match documentation and required checks to renamed Semcod Find (#86)",
+      "components": [
+        {
+          "name": "find-checks",
+          "paths": [
+            ".governance/docs.json",
+            ".governance/required-checks.json"
+          ]
+        }
+      ],
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "responsibilityChanges": false,
+      "rollback": "Revert this ticket through protected review before publishing.",
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      }
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "./project/governance-check.sh --base main --head HEAD",
+          "git diff --check"
+        ],
+        "evidence": "Bind both repository fields to semcod/find. Preserve policy hashes, source revisions, required contexts and names."
+      }
+    ]
+  }
+}
