@@ -1,7 +1,8 @@
 """Optional local System One reranking for Semcod Find.
 
-D1 2B uses a loopback llama.cpp endpoint configured via URTLOG_D1_2B_URL.
-Explicit D1 3B calls keep the subllm and Ollama transports.
+D1 2B is reached through the loopback OQLLM gate (``/v1/systemone`` on
+``127.0.0.1:11434``, routed to llama.cpp). ``URTLOG_D1_2B_URL`` overrides the
+origin. The retired D1 3B model is no longer accepted.
 """
 
 from __future__ import annotations
@@ -17,6 +18,9 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 DEFAULT_DECISION_MODEL = "d1:2b"
+SUPPORTED_DECISION_MODELS = frozenset({DEFAULT_DECISION_MODEL})
+# OQLLM gate; never the private raw Ollama (:11433) or raw llama-server (:18862).
+DEFAULT_OQLLM_ORIGIN = "http://127.0.0.1:11434"
 MAX_DECISION_CANDIDATES = 64
 
 
@@ -40,8 +44,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _loopback_origin(model: str, base_url: str | None) -> str:
     if base_url is None:
-        base_url = (os.environ.get("URTLOG_D1_2B_URL") or "http://127.0.0.1:18862"
-                    if model == "d1:2b" else "http://127.0.0.1:11434")
+        base_url = os.environ.get("URTLOG_D1_2B_URL") or DEFAULT_OQLLM_ORIGIN
     try:
         parsed = urlsplit(base_url)
         if (parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
@@ -132,11 +135,7 @@ def _direct_loopback_decide(
 ) -> dict[str, Any]:
     """Query System One without proxying or following redirects."""
     url = _loopback_origin(model, base_url) + "/v1/systemone"
-    payload = {"model": model, "questions": questions}
-    if model == "d1:2b":
-        payload["state"] = query_str
-    else:
-        payload.update(state={"query": query_str, "context": "semcod-search"}, keep_alive=90)
+    payload = {"model": model, "questions": questions, "state": query_str}
     req = urllib.request.Request(
         url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -170,11 +169,12 @@ def d1_reranker(
 
     questions = build_choice_question(query_str, candidate_payloads)
 
-    if model not in {"d1:2b", "d1:3b"}:
+    if model not in SUPPORTED_DECISION_MODELS:
         raise DecisionUnavailableError("Unsupported D1 model")
-    if base_url is not None:
-        base_url = _loopback_origin(model, base_url)
-    subllm_dec = _try_import_subllm() if model == "d1:3b" else None
+    # Always pin an explicit OQLLM loopback origin so no transport falls back
+    # to a raw Ollama default.
+    base_url = _loopback_origin(model, base_url)
+    subllm_dec = _try_import_subllm()
     raw = None
     if subllm_dec is not None:
         try:

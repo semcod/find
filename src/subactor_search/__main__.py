@@ -337,7 +337,7 @@ def main(argv=None, *, prog="subactor-search"):
     intent.add_argument("--io", choices=["declared", "inferred"], help="Filter by declared-only or allow inferred I/O")
     intent.add_argument("--rerank", action="store_true", help="Enable bounded LLM reranking for candidate ordering")
     intent.add_argument("--model", default=None, help="Model checkpoint for decision reranking (e.g. d1:2b)")
-    intent.add_argument("--reranker", choices=["none", "d1", "d1:2b", "d1:3b", "liquid", "system-one"], default=None, help="Reranker backend")
+    intent.add_argument("--reranker", choices=["none", "d1", "d1:2b", "liquid", "system-one"], default=None, help="Reranker backend")
     intent.add_argument("--limit", type=int, default=None, help="Max results (1..50)")
     intent.add_argument("--json", action="store_true")
     intent.add_argument("--toon", action="store_true", help="Output in compact Token-Oriented Object Notation (TOON)")
@@ -446,10 +446,10 @@ def main(argv=None, *, prog="subactor-search"):
         elif args.command == "intent":
             rerank_fn = None
             req_model = getattr(args, "model", None)
-            if getattr(args, "reranker", None) in ("d1", "d1:2b", "d1:3b", "liquid", "system-one"):
+            if getattr(args, "reranker", None) in ("d1", "d1:2b", "liquid", "system-one"):
                 from .decision_adapter import d1_reranker
                 rerank_fn = d1_reranker
-                req_model = req_model or ("d1:3b" if args.reranker == "d1:3b" else "d1:2b")
+                req_model = req_model or "d1:2b"
             result = search_intents(args.db, args.query, args.mode, io=args.io, rerank=args.rerank, rerank_fn=rerank_fn, limit=args.limit, **({"model": req_model} if req_model else {}))
             if args.toon:
                 print(format_intent_toon(result))
