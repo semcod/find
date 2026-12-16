@@ -9,7 +9,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .query import STOP, compile_query, fold, match_expression
+from .query import STOP, compile_query, fallback_expressions, fold, match_expression
 from .storage import connect
 
 
@@ -182,16 +182,12 @@ def ask(db_path, text, mode="auto", timeout=12, limit=None, resolve_lifecycle=Fa
             if selected:
                 ranked = db.execute(sql, [expression] + docs_params + [query.limit]).fetchall()
 
-            # Query relaxation fallback: if strict multi-term AND returns no results,
-            # fall back to disjunctive (OR) scoring so partial matches with high BM25 rank.
             if not ranked and selected and query.text:
-                raw_words = re.findall(r"\w+", query.text, re.UNICODE)
-                if len(raw_words) > 1 and " OR " not in query.text:
-                    relaxed_expr = match_expression(query, relaxed=True)
-                    if relaxed_expr and relaxed_expr != expression:
-                        ranked = db.execute(sql, [relaxed_expr] + docs_params + [query.limit]).fetchall()
-                        if ranked:
-                            expression = relaxed_expr
+                for fallback in fallback_expressions(query):
+                    ranked = db.execute(sql, [fallback] + docs_params + [query.limit]).fetchall()
+                    if ranked:
+                        expression = fallback
+                        break
             rows = []
             if ranked:
                 row_ids = [r["id"] for r in ranked]
