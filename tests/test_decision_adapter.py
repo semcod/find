@@ -79,7 +79,7 @@ class TestDecisionAdapter(unittest.TestCase):
     def test_d1_reranker_mocked_success(self, mock_import_subllm):
         mock_decide = MagicMock(
             return_value={
-                "model": "d1:3b",
+                "model": "d1:2b",
                 "answers": {
                     "candidate_choice": {
                         "type": "choice",
@@ -100,7 +100,7 @@ class TestDecisionAdapter(unittest.TestCase):
             {"id": "cand-1", "project": "p1", "description": "d1"},
             {"id": "cand-2", "project": "p2", "description": "d2"},
         ]
-        rankings = d1_reranker("find syntax parser", cands, model="d1:3b")
+        rankings = d1_reranker("find syntax parser", cands, model="d1:2b")
         self.assertEqual(len(rankings), 2)
         r_map = {r["id"]: r for r in rankings}
         self.assertEqual(r_map["cand-2"]["score"], 0.85)
@@ -128,7 +128,7 @@ class TestDecisionAdapter(unittest.TestCase):
             d1_reranker("query", [{"id": "c1"}, {"id": "c2"}])
 
         # When used inside rerank_candidates, graceful fallback activates
-        reranked, meta = rerank_candidates("query", cands, rerank_fn=d1_reranker, model="d1:3b")
+        reranked, meta = rerank_candidates("query", cands, rerank_fn=d1_reranker, model="d1:2b")
         self.assertEqual(meta["status"], "fallback_validation_error")
         self.assertEqual(reranked[0]["id"], "c1")
         self.assertEqual(reranked[0]["rerank_score"], 0.72)
@@ -188,7 +188,7 @@ class TestDecisionAdapter(unittest.TestCase):
     @patch("subactor_search.decision_adapter._direct_loopback_decide")
     def test_d1_reranker_direct_loopback_fallback(self, mock_direct, mock_subllm):
         mock_direct.return_value = {
-            "model": "d1:3b",
+            "model": "d1:2b",
             "answers": {
                 "candidate_choice": {
                     "type": "choice",
@@ -199,24 +199,22 @@ class TestDecisionAdapter(unittest.TestCase):
             },
         }
         cands = [{"id": "c1", "description": "tool1"}, {"id": "c2", "description": "tool2"}]
-        res = d1_reranker("find tool1", cands, model="d1:3b")
+        res = d1_reranker("find tool1", cands, model="d1:2b")
         self.assertEqual(len(res), 2)
         self.assertEqual(res[0]["id"], "c1")
         self.assertEqual(res[0]["score"], 0.88)
         self.assertTrue(mock_direct.called)
 
     def test_live_d1_inference_if_available(self):
-        """Integration test with local Ollama d1:3b if accessible."""
+        """Integration test with d1:2b via the local OQLLM gate if accessible."""
         import urllib.request
 
         try:
             req = urllib.request.Request("http://127.0.0.1:11434/api/tags", method="GET")
-            with urllib.request.urlopen(req, timeout=1.0) as resp:
-                data = resp.read()
-                if b"d1:3b" not in data:
-                    self.skipTest("d1:3b not loaded in local Ollama daemon")
+            with urllib.request.urlopen(req, timeout=1.0):
+                pass
         except Exception:
-            self.skipTest("Local Ollama daemon not reachable on 127.0.0.1:11434")
+            self.skipTest("Local OQLLM gate not reachable on 127.0.0.1:11434")
 
         cands = [
             {
@@ -234,7 +232,10 @@ class TestDecisionAdapter(unittest.TestCase):
                 "capabilities": ["filesystem", "destructive"],
             },
         ]
-        rankings = d1_reranker("search code functions and tickets", cands, model="d1:3b", timeout_s=30.0)
+        try:
+            rankings = d1_reranker("search code functions and tickets", cands, model="d1:2b", timeout_s=30.0)
+        except DecisionUnavailableError as exc:
+            self.skipTest(f"d1:2b System One route not available via OQLLM gate: {exc}")
         self.assertEqual(len(rankings), 2)
         r_map = {r["id"]: r for r in rankings}
         self.assertGreater(r_map["git_search"]["score"], r_map["disk_wiper"]["score"])
@@ -263,18 +264,28 @@ def test_find_defaults_to_a_verified_native_two_b(monkeypatch):
         }).encode())
 
     monkeypatch.setattr(module, "_try_import_subllm", lambda: None)
-    monkeypatch.setenv("URTLOG_D1_2B_URL", "http://127.0.0.1:18862")
+    monkeypatch.delenv("URTLOG_D1_2B_URL", raising=False)
     monkeypatch.setattr(module.urllib.request, "build_opener", lambda *args: SimpleNamespace(open=respond))
     monkeypatch.setattr(module.urllib.request, "urlopen", respond)
     top = d1_reranker("search", candidates)[0]
     assert top["score"] == 0.9 and "d1:2b" in top["reason"]
     url, payload = captured[0]
-    assert url == "http://127.0.0.1:18862/v1/systemone"
+    # Default goes through the OQLLM gate, never raw Ollama (:11433) or llama-server (:18862).
+    assert url == "http://127.0.0.1:11434/v1/systemone"
     assert payload["model"] == "d1:2b" and isinstance(payload["state"], str)
+    # The URTLOG_D1_2B_URL override is still honoured.
+    monkeypatch.setenv("URTLOG_D1_2B_URL", "http://127.0.0.1:18080")
+    d1_reranker("search", candidates)
+    assert captured[1][0] == "http://127.0.0.1:18080/v1/systemone"
     for url in ("http://example.org", "http://127.0.0.1@other", "http://localhost:20/redirect"):
         with unittest.TestCase().assertRaises(DecisionUnavailableError):
             d1_reranker("search", candidates, base_url=url)
-    assert len(captured) == 1
+    assert len(captured) == 2
+
+
+def test_find_rejects_retired_d1_3b():
+    with unittest.TestCase().assertRaises(DecisionUnavailableError):
+        d1_reranker("search", [{"id": "a"}, {"id": "b"}], model="d1:3b")
 
 
 def test_find_rejects_mislabelled_or_malformed_rankings(monkeypatch):

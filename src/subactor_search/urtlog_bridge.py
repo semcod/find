@@ -94,7 +94,7 @@ def maybe_emit_d1_rerank(
     candidate_payloads: list[dict[str, Any]],
     rankings: list[dict[str, Any]],
     *,
-    model: str = "d1:3b",
+    model: str = "d1:2b",
     best_id: str | None = None,
     confidence: float = 0.0,
     state_dir: str | Path | None = None,
