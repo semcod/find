@@ -5,6 +5,8 @@ import shlex
 import unicodedata
 from dataclasses import asdict, dataclass
 
+from . import ask_profile
+
 TOPICS = {
     "tasks": "IN_PROGRESS BLOCKED PLAN",
     "overview": "description overview purpose summary architecture",
@@ -139,6 +141,12 @@ def parse_nl(text, project_ids):
             raise ValueError("NL v1: jedno repo na pytanie; dla floty użyj org: w DSL.")
         query.project = explicit[0]
         normalized = normalized.replace(fold(explicit[0]), " ")
+        if len(explicit) == 1 and "*" not in query.project:
+            topic = ask_profile.resolve_topic(normalized)
+            if topic in TOPICS:
+                query.topic = topic
+                query.kind = "task" if topic == "tasks" else ""
+                return query
     else:
         matches = [p for p in project_ids
                    if fold(p.split("/", 1)[1]) not in GENERIC_ALIASES and re.search(
