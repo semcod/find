@@ -1161,37 +1161,9 @@ def _validate_empty(
     return False, None
 
 
-def validate_pipeline_plan(plan: dict) -> dict:
-    """Validate pipeline plan topology, dependencies, type continuity and effects.
-
-    Returns a structured validation result under schema subactor.pipeline/plan-validation/v1.
-    """
-    found, value_2 = _validate_not_dict(plan)
-    if found:
-        return value_2
-
-    errors = []
-    warnings = []
-
-    expected_schema = "subactor.pipeline/plan/v1"
-    plan_schema = plan.get("schema")
-    if plan_schema != expected_schema:
-        errors.append(f"Nieobsługiwany schemat: oczekiwano '{expected_schema}', otrzymano '{plan_schema}'")
-
-    plan_status = plan.get("status")
-    if plan_status != "ok":
-        errors.append(f"Status planu to '{plan_status}', oczekiwano 'ok'")
-
-    found, value_2 = _validate_steps_type(plan, errors, warnings)
-    if found:
-        return value_2
-    steps, = value_2
-
-    found, value_2 = _validate_empty(errors, plan, steps, warnings)
-    if found:
-        return value_2
-
-    # Step ID tracking
+def _plan_step_graph(
+    errors: list[str], steps: list[Any]
+) -> tuple[dict[Any, Any], dict[Any, list[Any]], dict[Any, Any]]:
     step_by_id = {}
     for i, s in enumerate(steps, 1):
         if not isinstance(s, dict):
@@ -1224,8 +1196,12 @@ def validate_pipeline_plan(plan: dict) -> dict:
                 valid_deps.append(d)
                 children[d].append(s_id)
         adj[s_id] = valid_deps
+    return adj, children, step_by_id
 
-    # Cycle detection via DFS
+
+def _plan_cycle_errors(
+    adj: dict[Any, list[Any]], step_by_id: dict[Any, Any], errors: list[str]
+) -> None:
     visited = {}  # 0: unvisited, 1: visiting (in stack), 2: visited
     has_cycle = False
     cycle_nodes = []
@@ -1252,7 +1228,10 @@ def validate_pipeline_plan(plan: dict) -> dict:
         for c in cycle_nodes:
             errors.append(f"Wykryto cykliczną zależność w planie: {c}")
 
-    # Stage sequencing & Effect analysis
+
+def _plan_effect_warnings(
+    adj: dict[Any, list[Any]], step_by_id: dict[Any, Any], warnings: list[str]
+) -> tuple[int, list[Any]]:
     def get_step_effect_level(effects):
         if not effects:
             return 0
@@ -1295,8 +1274,16 @@ def validate_pipeline_plan(plan: dict) -> dict:
                         f"Niezgodność typów danych: wyjścia '{dep_id}' ({','.join(dep_outs)}) "
                         f"nie pasują do wejść '{s_id}' ({','.join(s_ins)})"
                     )
+    return max_effect_found, stages_seen
 
-    # Global input / output connection check
+
+def _plan_io_warnings(
+    plan: dict[str, Any],
+    adj: dict[Any, list[Any]],
+    step_by_id: dict[Any, Any],
+    children: dict[Any, list[Any]],
+    warnings: list[str],
+) -> None:
     plan_in = plan.get("input")
     plan_out = plan.get("output")
     root_steps = [s for s_id, s in step_by_id.items() if not adj.get(s_id)]
@@ -1318,8 +1305,58 @@ def validate_pipeline_plan(plan: dict) -> dict:
         if not leaf_produces:
             warnings.append(f"Żaden krok końcowy nie generuje oczekiwanego wyjścia planu: '{plan_out}'")
 
+
+def _plan_summary_fields(
+    stages_seen: list[Any], max_effect_found: int
+) -> tuple[str, list[Any]]:
     unique_stages = list(dict.fromkeys(stages_seen))
     peak_effect_str = EFFECT_NAMES.get(max_effect_found, "controlled-effects")
+    return peak_effect_str, unique_stages
+
+
+def validate_pipeline_plan(plan: dict) -> dict:
+    """Validate pipeline plan topology, dependencies, type continuity and effects.
+
+    Returns a structured validation result under schema subactor.pipeline/plan-validation/v1.
+    """
+    found, value_2 = _validate_not_dict(plan)
+    if found:
+        return value_2
+
+    errors = []
+    warnings = []
+
+    expected_schema = "subactor.pipeline/plan/v1"
+    plan_schema = plan.get("schema")
+    if plan_schema != expected_schema:
+        errors.append(f"Nieobsługiwany schemat: oczekiwano '{expected_schema}', otrzymano '{plan_schema}'")
+
+    plan_status = plan.get("status")
+    if plan_status != "ok":
+        errors.append(f"Status planu to '{plan_status}', oczekiwano 'ok'")
+
+    found, value_2 = _validate_steps_type(plan, errors, warnings)
+    if found:
+        return value_2
+    steps, = value_2
+
+    found, value_2 = _validate_empty(errors, plan, steps, warnings)
+    if found:
+        return value_2
+
+    # Step ID tracking
+    adj, children, step_by_id = _plan_step_graph(errors, steps)
+
+    # Cycle detection via DFS
+    _plan_cycle_errors(adj, step_by_id, errors)
+
+    # Stage sequencing & Effect analysis
+    max_effect_found, stages_seen = _plan_effect_warnings(adj, step_by_id, warnings)
+
+    # Global input / output connection check
+    _plan_io_warnings(plan, adj, step_by_id, children, warnings)
+
+    peak_effect_str, unique_stages = _plan_summary_fields(stages_seen, max_effect_found)
 
     is_valid = len(errors) == 0
     return {
