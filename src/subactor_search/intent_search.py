@@ -1424,17 +1424,9 @@ def _simulate_critical(
     return critical_path
 
 
-def simulate_pipeline_execution(plan: dict) -> dict:
-    """Simulate pipeline execution DAG order, concurrency batches and artifact dataflow.
-
-    Returns a structured simulation report under schema subactor.pipeline/simulation/v1.
-    """
-    start = time.perf_counter()
-    val = validate_pipeline_plan(plan)
-    found, value_2 = _simulate_invalid(plan, start, val)
-    if found:
-        return value_2
-
+def _simulate_level_graph(
+    plan: dict[str, Any]
+) -> tuple[dict[int, list[Any]], dict[Any, int], int, dict[Any, Any], list[Any]]:
     steps = plan.get("steps", [])
     step_by_id = {s.get("id") or s.get("step_id"): s for s in steps}
 
@@ -1460,8 +1452,12 @@ def simulate_pipeline_execution(plan: dict) -> dict:
     for s_id, s in step_by_id.items():
         lvl = levels[s_id]
         level_to_steps.setdefault(lvl, []).append(s)
+    return level_to_steps, levels, max_level, step_by_id, steps
 
-    # Simulate execution batch by batch and trace artifacts
+
+def _simulate_batch_setup(
+    plan: dict[str, Any]
+) -> tuple[set[str], set[str], list[dict[str, Any]], list[dict[str, Any]]]:
     plan_in = plan.get("input", "")
     available_artifacts = set()
     if plan_in:
@@ -1470,7 +1466,17 @@ def simulate_pipeline_execution(plan: dict) -> dict:
     all_artifacts_seen = set(available_artifacts)
     unresolved_inputs = []
     batches = []
+    return all_artifacts_seen, available_artifacts, batches, unresolved_inputs
 
+
+def _simulate_batches(
+    all_artifacts_seen: set[str],
+    available_artifacts: set[str],
+    batches: list[dict[str, Any]],
+    level_to_steps: dict[int, list[Any]],
+    max_level: int,
+    unresolved_inputs: list[dict[str, Any]],
+) -> None:
     for lvl in range(max_level + 1):
         b_steps = level_to_steps.get(lvl, [])
         # Sort steps stably by order / id
@@ -1519,6 +1525,13 @@ def simulate_pipeline_execution(plan: dict) -> dict:
             "steps": step_summaries,
         })
 
+
+def _simulate_metrics(
+    steps: list[Any],
+    batches: list[dict[str, Any]],
+    levels: dict[Any, int],
+    step_by_id: dict[Any, Any],
+) -> tuple[int, float, list[Any], int, int]:
     step_count = len(steps)
     batch_count = len(batches)
     concurrency_factor = round(step_count / batch_count, 2) if batch_count > 0 else 1.0
@@ -1527,6 +1540,42 @@ def simulate_pipeline_execution(plan: dict) -> dict:
     # Compute critical path: trace longest path backwards from final batch
     critical_path = []
     critical_path = _simulate_critical(batches, levels, step_by_id, critical_path)
+    return batch_count, concurrency_factor, critical_path, max_concurrency, step_count
+
+
+def simulate_pipeline_execution(plan: dict) -> dict:
+    """Simulate pipeline execution DAG order, concurrency batches and artifact dataflow.
+
+    Returns a structured simulation report under schema subactor.pipeline/simulation/v1.
+    """
+    start = time.perf_counter()
+    val = validate_pipeline_plan(plan)
+    found, value_2 = _simulate_invalid(plan, start, val)
+    if found:
+        return value_2
+
+    level_to_steps, levels, max_level, step_by_id, steps = _simulate_level_graph(plan)
+
+    # Simulate execution batch by batch and trace artifacts
+    all_artifacts_seen, available_artifacts, batches, unresolved_inputs = _simulate_batch_setup(
+        plan,
+    )
+
+    _simulate_batches(
+        all_artifacts_seen,
+        available_artifacts,
+        batches,
+        level_to_steps,
+        max_level,
+        unresolved_inputs,
+    )
+
+    batch_count, concurrency_factor, critical_path, max_concurrency, step_count = _simulate_metrics(
+        steps,
+        batches,
+        levels,
+        step_by_id,
+    )
 
     return {
         "schema": "subactor.pipeline/simulation/v1",
