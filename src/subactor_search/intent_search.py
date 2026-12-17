@@ -1103,13 +1103,9 @@ def format_pipeline_plan(result: dict, index: int = 0) -> dict:
     }
 
 
-def validate_pipeline_plan(plan: dict) -> dict:
-    """Validate pipeline plan topology, dependencies, type continuity and effects.
-
-    Returns a structured validation result under schema subactor.pipeline/plan-validation/v1.
-    """
+def _validate_not_dict(plan: Any) -> tuple[bool, dict[str, Any] | None]:
     if not isinstance(plan, dict):
-        return {
+        return True, {
             "schema": "subactor.pipeline/plan-validation/v1",
             "valid": False,
             "status": "invalid",
@@ -1121,6 +1117,58 @@ def validate_pipeline_plan(plan: dict) -> dict:
             "plan_input": "",
             "plan_output": "",
         }
+    return False, None
+
+
+def _validate_steps_type(
+    plan: dict[str, Any], errors: list[str], warnings: list[str]
+) -> tuple[bool, Any]:
+    steps = plan.get("steps")
+    if not isinstance(steps, list):
+        errors.append("Brak listy kroków ('steps') w planie")
+        return True, {
+            "schema": "subactor.pipeline/plan-validation/v1",
+            "valid": False,
+            "status": "invalid",
+            "errors": errors,
+            "warnings": warnings,
+            "step_count": 0,
+            "stages": [],
+            "peak_effect": "unknown",
+            "plan_input": plan.get("input", ""),
+            "plan_output": plan.get("output", ""),
+        }
+    return False, (steps,)
+
+
+def _validate_empty(
+    errors: list[str], plan: dict[str, Any], steps: list[Any], warnings: list[str]
+) -> tuple[bool, dict[str, Any] | None]:
+    if len(steps) == 0:
+        errors.append("Plan nie zawiera żadnych kroków")
+        return True, {
+            "schema": "subactor.pipeline/plan-validation/v1",
+            "valid": False,
+            "status": "invalid",
+            "errors": errors,
+            "warnings": warnings,
+            "step_count": 0,
+            "stages": [],
+            "peak_effect": "pure",
+            "plan_input": plan.get("input", ""),
+            "plan_output": plan.get("output", ""),
+        }
+    return False, None
+
+
+def validate_pipeline_plan(plan: dict) -> dict:
+    """Validate pipeline plan topology, dependencies, type continuity and effects.
+
+    Returns a structured validation result under schema subactor.pipeline/plan-validation/v1.
+    """
+    found, value_2 = _validate_not_dict(plan)
+    if found:
+        return value_2
 
     errors = []
     warnings = []
@@ -1134,36 +1182,14 @@ def validate_pipeline_plan(plan: dict) -> dict:
     if plan_status != "ok":
         errors.append(f"Status planu to '{plan_status}', oczekiwano 'ok'")
 
-    steps = plan.get("steps")
-    if not isinstance(steps, list):
-        errors.append("Brak listy kroków ('steps') w planie")
-        return {
-            "schema": "subactor.pipeline/plan-validation/v1",
-            "valid": False,
-            "status": "invalid",
-            "errors": errors,
-            "warnings": warnings,
-            "step_count": 0,
-            "stages": [],
-            "peak_effect": "unknown",
-            "plan_input": plan.get("input", ""),
-            "plan_output": plan.get("output", ""),
-        }
+    found, value_2 = _validate_steps_type(plan, errors, warnings)
+    if found:
+        return value_2
+    steps, = value_2
 
-    if len(steps) == 0:
-        errors.append("Plan nie zawiera żadnych kroków")
-        return {
-            "schema": "subactor.pipeline/plan-validation/v1",
-            "valid": False,
-            "status": "invalid",
-            "errors": errors,
-            "warnings": warnings,
-            "step_count": 0,
-            "stages": [],
-            "peak_effect": "pure",
-            "plan_input": plan.get("input", ""),
-            "plan_output": plan.get("output", ""),
-        }
+    found, value_2 = _validate_empty(errors, plan, steps, warnings)
+    if found:
+        return value_2
 
     # Step ID tracking
     step_by_id = {}
@@ -1310,15 +1336,11 @@ def validate_pipeline_plan(plan: dict) -> dict:
     }
 
 
-def simulate_pipeline_execution(plan: dict) -> dict:
-    """Simulate pipeline execution DAG order, concurrency batches and artifact dataflow.
-
-    Returns a structured simulation report under schema subactor.pipeline/simulation/v1.
-    """
-    start = time.perf_counter()
-    val = validate_pipeline_plan(plan)
+def _simulate_invalid(
+    plan: Any, start: float, val: dict[str, Any]
+) -> tuple[bool, dict[str, Any] | None]:
     if not val.get("valid"):
-        return {
+        return True, {
             "schema": "subactor.pipeline/simulation/v1",
             "status": "validation_failed",
             "success": False,
@@ -1339,6 +1361,42 @@ def simulate_pipeline_execution(plan: dict) -> dict:
             "unresolved_inputs": [],
             "elapsed_ms": round((time.perf_counter() - start) * 1000, 3),
         }
+    return False, None
+
+
+def _simulate_critical(
+    batches: list[dict[str, Any]],
+    levels: dict[str, int],
+    step_by_id: dict[str, dict[str, Any]],
+    critical_path: list[str],
+) -> list[str]:
+    if batches:
+        last_batch_steps = batches[-1]["steps"]
+        if last_batch_steps:
+            curr_id = last_batch_steps[0]["id"]
+            path = [curr_id]
+            while True:
+                curr_deps = step_by_id[curr_id].get("depends_on", [])
+                if not curr_deps:
+                    break
+                curr_lvl = levels[curr_id]
+                prev_dep = next((d for d in curr_deps if levels.get(d) == curr_lvl - 1), curr_deps[0])
+                path.append(prev_dep)
+                curr_id = prev_dep
+            critical_path = list(reversed(path))
+    return critical_path
+
+
+def simulate_pipeline_execution(plan: dict) -> dict:
+    """Simulate pipeline execution DAG order, concurrency batches and artifact dataflow.
+
+    Returns a structured simulation report under schema subactor.pipeline/simulation/v1.
+    """
+    start = time.perf_counter()
+    val = validate_pipeline_plan(plan)
+    found, value_2 = _simulate_invalid(plan, start, val)
+    if found:
+        return value_2
 
     steps = plan.get("steps", [])
     step_by_id = {s.get("id") or s.get("step_id"): s for s in steps}
@@ -1431,20 +1489,7 @@ def simulate_pipeline_execution(plan: dict) -> dict:
 
     # Compute critical path: trace longest path backwards from final batch
     critical_path = []
-    if batches:
-        last_batch_steps = batches[-1]["steps"]
-        if last_batch_steps:
-            curr_id = last_batch_steps[0]["id"]
-            path = [curr_id]
-            while True:
-                curr_deps = step_by_id[curr_id].get("depends_on", [])
-                if not curr_deps:
-                    break
-                curr_lvl = levels[curr_id]
-                prev_dep = next((d for d in curr_deps if levels.get(d) == curr_lvl - 1), curr_deps[0])
-                path.append(prev_dep)
-                curr_id = prev_dep
-            critical_path = list(reversed(path))
+    critical_path = _simulate_critical(batches, levels, step_by_id, critical_path)
 
     return {
         "schema": "subactor.pipeline/simulation/v1",
