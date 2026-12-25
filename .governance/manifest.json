@@ -79,7 +79,8 @@
           "project/governance-check.*",
           "project/TICKETS.md",
           "project/ticket-*/**",
-          "deployment.json"
+          "deployment.json",
+          "errors/**"
         ]
       },
       "infrastructure": {
