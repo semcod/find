@@ -1,0 +1,53 @@
+{
+  "schema": "poa.process/v1",
+  "process_ref": "poa://semcod.find/process/index-and-search/v1",
+  "title": "Verify semcod/find SQLite FTS5 indexing, DSL queries, and conformance contracts",
+  "owner": "service:semcod-find",
+  "input_schema_ref": "schema://semcod.find/governance/search-request/v1",
+  "output_schema_ref": "schema://semcod.find/governance/search-receipt/v1",
+  "policy_refs": [
+    "policy://semcod.find/governance/conformance/v1"
+  ],
+  "steps": [
+    {
+      "id": "validate_index_and_manifests",
+      "capability_ref": "capability://semcod.find/index/validate/v1",
+      "kind": "command",
+      "effects": [
+        "local_write"
+      ],
+      "depends_on": [],
+      "requires_approval": false,
+      "timeout_seconds": 300,
+      "max_attempts": 1,
+      "idempotency": "required",
+      "verification": [
+        {
+          "capability_ref": "capability://semcod.find/index/validate/v1",
+          "expectation_schema_ref": "schema://semcod.find/index/validated/v1"
+        }
+      ]
+    },
+    {
+      "id": "execute_evidence_backed_search",
+      "capability_ref": "capability://semcod.find/search/query/v1",
+      "kind": "query",
+      "effects": [
+        "read_data"
+      ],
+      "depends_on": [
+        "validate_index_and_manifests"
+      ],
+      "requires_approval": false,
+      "timeout_seconds": 120,
+      "max_attempts": 2,
+      "idempotency": "read_only",
+      "verification": [
+        {
+          "capability_ref": "capability://semcod.find/search/query/v1",
+          "expectation_schema_ref": "schema://semcod.find/governance/search-receipt/v1"
+        }
+      ]
+    }
+  ]
+}
