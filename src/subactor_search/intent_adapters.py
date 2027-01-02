@@ -140,86 +140,342 @@ def projected_description(doc, description, source_schema, **kwargs):
     return item
 
 
+def _adapt_readme(doc):
+    records = []
+    # Bound inference to introductory prose, with local context per block.
+    # Avoid allowing a mention in a usage example to become a capability.
+    index = document_lines(doc)
+    intro = "\n".join(index.text[index.line_starts[i]:index.line_ends[i]]
+                        for i in range(min(120, len(index.line_ends))))
+    intro = re.sub(r"```.*?```|~~~.*?~~~", "", intro, flags=re.S)
+    for paragraph in re.split(r"\n\s*\n", intro):
+        prose = paragraph.strip()
+        if not prose or prose.startswith(("#", "|", "!", "<", "[", "-", "*", ">")):
+            continue
+        item = projected_description(doc, prose, "readme.declaration", priority=4)
+        if item:
+            records.append(item)
+    return records[:24], [], []
+
+
+def _adapt_sumd(doc):
+    body = doc["body"]
+    records = []
+    domain_match = re.search(r"^\s*[-*]?\s*\**domain\**\s*:\s*`?([^\n`]+)`?", body, flags=re.M | re.I)
+    domain = domain_match.group(1).strip() if domain_match else ""
+    index = document_lines(doc)
+    intro = "\n".join(index.text[index.line_starts[i]:index.line_ends[i]]
+                      for i in range(min(120, len(index.line_ends))))
+    intro = re.sub(r"```.*?```|~~~.*?~~~", "", intro, flags=re.S)
+    for paragraph in re.split(r"\n\s*\n", intro):
+        prose = paragraph.strip()
+        if not prose or prose.startswith(("#", "|", "!", "<", "[", "-", "*", ">")):
+            continue
+        item = projected_description(doc, prose, "sumd.declaration", domain=domain, priority=4)
+        if item:
+            records.append(item)
+    intent_match = re.search(r"^##\s+Intent\s*\n+([^#\n][^\n]+)", body, flags=re.M)
+    if intent_match:
+        intent_prose = intent_match.group(1).strip()
+        if intent_prose:
+            item = projected_description(doc, intent_prose, "sumd.declaration",
+                                         selector="/intent", domain=domain, priority=4, allow_unmapped=True)
+            if item and not any(r.get("description") == item["description"] for r in records):
+                records.append(item)
+    return records[:24], [], []
+
+
+def _adapt_usermanual(doc):
+    path, body = doc["path"], doc["body"]
+    records = []
+    data = None
+    try:
+        if yaml is not None:
+            data = yaml.safe_load(body)
+        elif body.strip().startswith("{"):
+            data = json.loads(body)
+    except Exception:
+        return [], [], [path + ":invalid_yaml"]
+    if isinstance(data, dict) and data.get("schema") == "wellmanifest.usermanual/v1":
+        summary = data.get("summary", "")
+        if isinstance(summary, str) and summary:
+            item = projected_description(doc, summary, "wellmanifest.usermanual/v1", selector="/summary", priority=5, allow_unmapped=True)
+            if item:
+                records.append(item)
+        for i, q in enumerate(data.get("queries", [])[:MAX_RECORDS]):
+            if isinstance(q, dict) and isinstance(q.get("description"), str):
+                cap = q.get("id") or concepts(q["description"])
+                caps = [cap] if isinstance(cap, str) else list(cap)
+                rec = record(doc, q["description"], source_schema="wellmanifest.usermanual/v1",
+                             selector=f"/queries/{i}", capabilities=caps, stage="extract", priority=4,
+                             commands=[q.get("endpoint", "")] if q.get("endpoint") else [])
+                if rec:
+                    records.append(rec)
+        for i, c in enumerate(data.get("commands", [])[:MAX_RECORDS]):
+            if isinstance(c, dict) and isinstance(c.get("description"), str):
+                cap = c.get("id") or concepts(c["description"])
+                caps = [cap] if isinstance(cap, str) else list(cap)
+                rec = record(doc, c["description"], source_schema="wellmanifest.usermanual/v1",
+                             selector=f"/commands/{i}", capabilities=caps, stage="execute", priority=4,
+                             commands=[c.get("endpoint", "")] if c.get("endpoint") else [])
+                if rec:
+                    records.append(rec)
+        return records[:MAX_RECORDS], [], []
+    return records, [], []
+
+
+def _adapt_dsl_manifest(doc, data):
+    path = doc["path"]
+    records = []
+    if not isinstance(data, dict) or data.get("schema") != "wellmanifest.dsl/manifest/v1":
+        return [], [], [path + ":unsupported_manifest_schema"]
+    if not all(isinstance(data.get(k), str) for k in ("id", "purpose", "domain")):
+        return [], [], [path + ":invalid_manifest_fields"]
+    semantics, documentation = data.get("semantics", {}), data.get("documentation", {})
+    if not isinstance(semantics, dict) or not isinstance(documentation, dict):
+        return [], [], [path + ":invalid_manifest_fields"]
+    effect = semantics.get("effectModel")
+    item = projected_description(doc, data["purpose"], data["schema"], selector="/purpose",
+                                 domain=data["domain"], effects=[effect] if isinstance(effect, str) else [],
+                                 commands=strings(documentation.get("commands")), priority=4)
+    if item:
+        mappings = data.get("mappings", [])
+        item["mappings"] = [{k: v[k] for k in ("standard", "version", "relation", "uri")
+                             if isinstance(v.get(k), str)} for v in mappings[:30] if isinstance(v, dict)] if isinstance(mappings, list) else []
+        platform = semantics.get("platform") or data.get("platform")
+        if isinstance(platform, str) and platform.strip():
+            item["platform"] = platform.strip()[:100]
+        lic = data.get("license")
+        if isinstance(lic, str) and lic.strip():
+            item["license"] = lic.strip()[:100]
+        divergences = strings(data.get("intentionalDivergences") or data.get("intentional_divergences"))
+        if divergences:
+            item["intentional_divergences"] = divergences
+        records.append(item)
+    return records, [], []
+
+
+def _adapt_project_manifest(doc, data):
+    records = []
+    if isinstance(data, dict):
+        schema = data.get("schema", "new-project.manifest/v1")
+        proj = data.get("project", {})
+        desc = proj.get("description", "") if isinstance(proj, dict) else ""
+        if isinstance(desc, str) and desc:
+            domain = proj.get("domain", "") if isinstance(proj, dict) else ""
+            item = projected_description(doc, desc, schema, selector="/project/description",
+                                         domain=str(domain), priority=4, allow_unmapped=True)
+            if item:
+                records.append(item)
+    return records, [], []
+
+
+def _adapt_intract(doc, data):
+    path = doc["path"]
+    records = []
+    gaps = []
+    is_envelope = isinstance(data, dict) and data.get("schema") == "intract.scan/v1"
+    rows = data.get("records") if is_envelope else data
+    if not isinstance(rows, list):
+        return [], [], [path + ":expected_intract_scan_rows"]
+    envelope_version = str(data.get("version", "1.0.0"))[:64] if is_envelope else "0.1.0"
+    selector_prefix = "/records" if is_envelope else ""
+    for i, row in enumerate(rows[:MAX_RECORDS]):
+        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) for k in ("file", "intent", "scope")):
+            gaps.append(path + ":invalid_intract_row")
+            continue
+        key = row["intent"]
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,99}", key):
+            gaps.append(path + ":invalid_intract_intent")
+            continue
+        row_basis = row.get("basis") if row.get("basis") in ("declared", "inferred") else "declared"
+        raw_inputs = strings(row.get("inputs"))
+        raw_outputs = strings(row.get("outputs"))
+        decl_inputs = raw_inputs if row_basis == "declared" else []
+        decl_outputs = raw_outputs if row_basis == "declared" else []
+        binding = row.get("source_binding") if isinstance(row.get("source_binding"), dict) else {}
+        binding_status = binding.get("status") if binding.get("status") in ("verified", "stale", "missing", "unknown") else "unknown"
+        source_verified = bool(binding.get("verified") is True or binding_status == "verified")
+        item = record(
+            doc,
+            key,
+            source_schema="intract.scan/v1" if is_envelope else "intract.scan",
+            selector=f"{selector_prefix}/{i}",
+            capabilities=[key],
+            inputs=decl_inputs,
+            outputs=decl_outputs,
+            effects=strings(row.get("effects")),
+            domain=str(row.get("domain", ""))[:200],
+            priority=5,
+            target={
+                "reported_file": row["file"][:300],
+                "reported_line": row.get("line"),
+                "symbol": str(row.get("name", ""))[:200] if isinstance(row.get("name"), str) else None,
+                "symbol_id": str(row.get("symbol_id", ""))[:128] if isinstance(row.get("symbol_id"), str) else None,
+                "source_verified": source_verified,
+                "binding_status": binding_status,
+            },
+        )
+        item["basis"] = row_basis
+        if row_basis == "inferred":
+            item["inferred_inputs"] = raw_inputs
+            item["inferred_outputs"] = raw_outputs
+        item["forbidden"] = strings(row.get("forbidden"))
+        item["preconditions"] = strings(row.get("preconditions"))
+        item["validators"] = strings(row.get("validators"))
+        if isinstance(row.get("contract_hash"), str):
+            item["contract_hash"] = row["contract_hash"][:128]
+        if isinstance(row.get("source_hash"), str):
+            item["source_hash"] = row["source_hash"][:128]
+        item["analyzer_version"] = f"intract.scan/{envelope_version}"
+        for extra_key in ("platform", "license", "behavioral_tests", "runtime_verification", "original_requirement"):
+            if isinstance(row.get(extra_key), str) and row[extra_key].strip():
+                item[extra_key] = row[extra_key].strip()[:200]
+        if row.get("verified_runtime") is True or row.get("runtime_verification") == "verified":
+            item["verified_runtime"] = True
+        if row.get("intentional_divergence") is True:
+            item["intentional_divergences"] = [key]
+        records.append(item)
+    if len(rows) > MAX_RECORDS:
+        gaps.append(path + ":record_limit")
+    return records, [], sorted(set(gaps))
+
+
+def _adapt_redup(doc, data):
+    quality = []
+    groups = data.get("groups", [])
+    if isinstance(groups, list):
+        for i, grp in enumerate(groups[:MAX_RECORDS]):
+            if not isinstance(grp, dict):
+                continue
+            cap = str(grp.get("capability") or grp.get("intent") or "")[:100]
+            classification = str(grp.get("classification") or "")[:64]
+            quality.append({
+                "repository": str(grp.get("repository", "*")),
+                "head_sha": grp.get("head_sha"),
+                "outcome": classification or "intent_duplication_observation",
+                "capability": cap,
+                "intentional_divergence": bool(grp.get("intentional_divergence") or classification == "intentional_divergence"),
+                "authority": "advisory_only",
+                "evidence": evidence(doc, f"/groups/{i}"),
+            })
+    return [], quality, []
+
+
+def _adapt_comparison(doc, data):
+    quality = []
+    pairs = data.get("pairs", [])
+    if isinstance(pairs, list):
+        for i, pair in enumerate(pairs[:MAX_RECORDS]):
+            if not isinstance(pair, dict):
+                continue
+            cap = str(pair.get("capability") or "")[:100]
+            quality.append({
+                "repository": str(pair.get("rightRepository") or pair.get("leftRepository") or "*"),
+                "head_sha": (pair.get("rightProvenance") or {}).get("revision"),
+                "outcome": str(pair.get("compatibility") or "unknown"),
+                "capability": cap,
+                "intentional_divergence": bool(pair.get("preservedIntentionalDivergence")),
+                "authority": "advisory_only",
+                "evidence": evidence(doc, f"/pairs/{i}"),
+            })
+    return [], quality, []
+
+
+def _adapt_reflex(doc, data):
+    path = doc["path"]
+    quality = []
+    gaps = []
+    events = data.get("events", [])
+    if not isinstance(events, list):
+        return [], [], [path + ":invalid_reflex_events"]
+    for i, event in enumerate(events[:MAX_RECORDS]):
+        if isinstance(event, dict) and isinstance(event.get("repository"), str):
+            quality.append({"repository": event["repository"], "head_sha": event.get("head_sha"),
+                            "outcome": event.get("outcome"), "failure_code": event.get("failure_code"),
+                            "authority": "advisory_only", "evidence": evidence(doc, f"/events/{i}")})
+    if len(events) > MAX_RECORDS:
+        gaps.append(path + ":record_limit")
+    return [], quality, sorted(set(gaps))
+
+
+def _adapt_schema_ir(doc, data):
+    path = doc["path"]
+    records = []
+    gaps = []
+    modules = data.get("modules", [])
+    if not isinstance(modules, list):
+        return [], [], [path + ":invalid_schema_modules"]
+    for mi, module in enumerate(modules[:MAX_RECORDS]):
+        if not isinstance(module, dict) or not isinstance(module.get("functions"), list):
+            gaps.append(path + ":invalid_schema_module")
+            continue
+        for fi, function in enumerate(module["functions"][:MAX_RECORDS]):
+            if len(records) >= MAX_RECORDS:
+                gaps.append(path + ":record_limit")
+                break
+            if not isinstance(function, dict) or not isinstance(function.get("name"), str):
+                gaps.append(path + ":invalid_schema_function")
+                continue
+            role = function.get("role", "unknown")
+            description = function.get("docstring") or function["name"]
+            context = (description + " " + function["name"].replace("_", " ") + " " + str(module.get("path", "")).replace("_", " ").replace("/", " ")).strip()
+            keys = concepts(context) + ["cqrs." + role]
+            fn_stage = "execute" if role == "command" else ("validate" if role == "orchestrator" else "extract")
+            records.append(record(doc, description, source_schema="code2schema.SchemaIR",
+                                  selector=f"/modules/{mi}/functions/{fi}", capabilities=keys,
+                                  effects=strings(function.get("side_effects")), stage=fn_stage, priority=3,
+                                  target={"reported_file": str(module.get("path", ""))[:300],
+                                          "symbol": function["name"][:200], "source_verified": False}))
+    if len(modules) > MAX_RECORDS:
+        gaps.append(path + ":record_limit")
+    return records, [], sorted(set(gaps))
+
+
+def _adapt_projection(doc, data):
+    path = doc["path"]
+    records = []
+    gaps = []
+    # Bounded reuse contract (code2llm -f projections): symbol catalog with
+    # per-record provenance; no analyzer internals are vendored here.
+    entries = data.get("records", [])
+    stats = data.get("stats", {})
+    producer = data.get("producer", {})
+    version = str(producer.get("version", "")) if isinstance(producer, dict) else ""
+    if not isinstance(entries, list):
+        return [], [], [path + ":invalid_projection_records"]
+    for i, entry in enumerate(entries[:MAX_RECORDS]):
+        if (not isinstance(entry, dict) or not isinstance(entry.get("symbol"), str)
+                or not isinstance(entry.get("file"), str)):
+            gaps.append(path + ":invalid_projection_record")
+            continue
+        kind = entry.get("kind") if isinstance(entry.get("kind"), str) else "symbol"
+        description = f"code2llm {kind}: {entry['symbol']} ({version})".strip()
+        records.append(record(doc, description, source_schema="code2llm.projection/v1",
+                              selector=f"/records/{i}",
+                              capabilities=["symbol.search", f"code2llm.{kind}"],
+                              stage="extract", priority=6,
+                              target={"reported_file": entry["file"][:300],
+                                      "symbol": entry["symbol"][:200],
+                                      "reported_line": entry.get("line"),
+                                      "source_verified": False}))
+    if len(entries) > MAX_RECORDS or (isinstance(stats, dict) and stats.get("truncated")):
+        gaps.append(path + ":record_limit")
+    return records, [], sorted(set(gaps))
+
+
 def adapt(doc):
     """Return records, quality observations and explicit projection gaps."""
     path, body = doc["path"], doc["body"]
-    records, quality, gaps = [], [], []
     basename = path.rsplit("/", 1)[-1]
     if path.lower() == "readme.md":
-        # Bound inference to introductory prose, with local context per block.
-        # Avoid allowing a mention in a usage example to become a capability.
-        index = document_lines(doc)
-        intro = "\n".join(index.text[index.line_starts[i]:index.line_ends[i]]
-                            for i in range(min(120, len(index.line_ends))))
-        intro = re.sub(r"```.*?```|~~~.*?~~~", "", intro, flags=re.S)
-        for paragraph in re.split(r"\n\s*\n", intro):
-            prose = paragraph.strip()
-            if not prose or prose.startswith(("#", "|", "!", "<", "[", "-", "*", ">")):
-                continue
-            item = projected_description(doc, prose, "readme.declaration", priority=4)
-            if item:
-                records.append(item)
-        return records[:24], quality, gaps
+        return _adapt_readme(doc)
     if basename.lower() == "sumd.md":
-        domain_match = re.search(r"^\s*[-*]?\s*\**domain\**\s*:\s*`?([^\n`]+)`?", body, flags=re.M | re.I)
-        domain = domain_match.group(1).strip() if domain_match else ""
-        index = document_lines(doc)
-        intro = "\n".join(index.text[index.line_starts[i]:index.line_ends[i]]
-                          for i in range(min(120, len(index.line_ends))))
-        intro = re.sub(r"```.*?```|~~~.*?~~~", "", intro, flags=re.S)
-        for paragraph in re.split(r"\n\s*\n", intro):
-            prose = paragraph.strip()
-            if not prose or prose.startswith(("#", "|", "!", "<", "[", "-", "*", ">")):
-                continue
-            item = projected_description(doc, prose, "sumd.declaration", domain=domain, priority=4)
-            if item:
-                records.append(item)
-        intent_match = re.search(r"^##\s+Intent\s*\n+([^#\n][^\n]+)", body, flags=re.M)
-        if intent_match:
-            intent_prose = intent_match.group(1).strip()
-            if intent_prose:
-                item = projected_description(doc, intent_prose, "sumd.declaration",
-                                             selector="/intent", domain=domain, priority=4, allow_unmapped=True)
-                if item and not any(r.get("description") == item["description"] for r in records):
-                    records.append(item)
-        return records[:24], quality, gaps
+        return _adapt_sumd(doc)
     if path.endswith((".yaml", ".yml")) or basename in ("usermanual.yaml", "usermanual.json"):
-        data = None
-        try:
-            if yaml is not None:
-                data = yaml.safe_load(body)
-            elif body.strip().startswith("{"):
-                data = json.loads(body)
-        except Exception:
-            return [], [], [path + ":invalid_yaml"]
-        if isinstance(data, dict) and data.get("schema") == "wellmanifest.usermanual/v1":
-            summary = data.get("summary", "")
-            if isinstance(summary, str) and summary:
-                item = projected_description(doc, summary, "wellmanifest.usermanual/v1", selector="/summary", priority=5, allow_unmapped=True)
-                if item:
-                    records.append(item)
-            for i, q in enumerate(data.get("queries", [])[:MAX_RECORDS]):
-                if isinstance(q, dict) and isinstance(q.get("description"), str):
-                    cap = q.get("id") or concepts(q["description"])
-                    caps = [cap] if isinstance(cap, str) else list(cap)
-                    rec = record(doc, q["description"], source_schema="wellmanifest.usermanual/v1",
-                                 selector=f"/queries/{i}", capabilities=caps, stage="extract", priority=4,
-                                 commands=[q.get("endpoint", "")] if q.get("endpoint") else [])
-                    if rec:
-                        records.append(rec)
-            for i, c in enumerate(data.get("commands", [])[:MAX_RECORDS]):
-                if isinstance(c, dict) and isinstance(c.get("description"), str):
-                    cap = c.get("id") or concepts(c["description"])
-                    caps = [cap] if isinstance(cap, str) else list(cap)
-                    rec = record(doc, c["description"], source_schema="wellmanifest.usermanual/v1",
-                                 selector=f"/commands/{i}", capabilities=caps, stage="execute", priority=4,
-                                 commands=[c.get("endpoint", "")] if c.get("endpoint") else [])
-                    if rec:
-                        records.append(rec)
-            return records[:MAX_RECORDS], quality, gaps
-        return records, quality, gaps
+        return _adapt_usermanual(doc)
     if not path.endswith(".json"):
-        return records, quality, gaps
+        return [], [], []
     if doc.get("format") == "nlpbridge-catalog":
         return project_catalog(doc, projected_description, evidence)
     try:
@@ -227,206 +483,22 @@ def adapt(doc):
     except (ValueError, RecursionError):
         return [], [], [path + ":invalid_json"]
     if basename == "dsl-manifest.json":
-        if not isinstance(data, dict) or data.get("schema") != "wellmanifest.dsl/manifest/v1":
-            return [], [], [path + ":unsupported_manifest_schema"]
-        if not all(isinstance(data.get(k), str) for k in ("id", "purpose", "domain")):
-            return [], [], [path + ":invalid_manifest_fields"]
-        semantics, documentation = data.get("semantics", {}), data.get("documentation", {})
-        if not isinstance(semantics, dict) or not isinstance(documentation, dict):
-            return [], [], [path + ":invalid_manifest_fields"]
-        effect = semantics.get("effectModel")
-        item = projected_description(doc, data["purpose"], data["schema"], selector="/purpose",
-                                     domain=data["domain"], effects=[effect] if isinstance(effect, str) else [],
-                                     commands=strings(documentation.get("commands")), priority=4)
-        if item:
-            mappings = data.get("mappings", [])
-            item["mappings"] = [{k: v[k] for k in ("standard", "version", "relation", "uri")
-                                 if isinstance(v.get(k), str)} for v in mappings[:30] if isinstance(v, dict)] if isinstance(mappings, list) else []
-            platform = semantics.get("platform") or data.get("platform")
-            if isinstance(platform, str) and platform.strip():
-                item["platform"] = platform.strip()[:100]
-            lic = data.get("license")
-            if isinstance(lic, str) and lic.strip():
-                item["license"] = lic.strip()[:100]
-            divergences = strings(data.get("intentionalDivergences") or data.get("intentional_divergences"))
-            if divergences:
-                item["intentional_divergences"] = divergences
-            records.append(item)
-    elif basename == "manifest.json" or path in (".governance/manifest.json", "manifest.json"):
-        if isinstance(data, dict):
-            schema = data.get("schema", "new-project.manifest/v1")
-            proj = data.get("project", {})
-            desc = proj.get("description", "") if isinstance(proj, dict) else ""
-            if isinstance(desc, str) and desc:
-                domain = proj.get("domain", "") if isinstance(proj, dict) else ""
-                item = projected_description(doc, desc, schema, selector="/project/description",
-                                             domain=str(domain), priority=4, allow_unmapped=True)
-                if item:
-                    records.append(item)
-            return records, quality, gaps
-    elif basename.startswith("intract-") or (isinstance(data, dict) and data.get("schema") == "intract.scan/v1"):
-        is_envelope = isinstance(data, dict) and data.get("schema") == "intract.scan/v1"
-        rows = data.get("records") if is_envelope else data
-        if not isinstance(rows, list):
-            return [], [], [path + ":expected_intract_scan_rows"]
-        envelope_version = str(data.get("version", "1.0.0"))[:64] if is_envelope else "0.1.0"
-        selector_prefix = "/records" if is_envelope else ""
-        for i, row in enumerate(rows[:MAX_RECORDS]):
-            if not isinstance(row, dict) or not all(isinstance(row.get(k), str) for k in ("file", "intent", "scope")):
-                gaps.append(path + ":invalid_intract_row")
-                continue
-            key = row["intent"]
-            if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,99}", key):
-                gaps.append(path + ":invalid_intract_intent")
-                continue
-            row_basis = row.get("basis") if row.get("basis") in ("declared", "inferred") else "declared"
-            raw_inputs = strings(row.get("inputs"))
-            raw_outputs = strings(row.get("outputs"))
-            decl_inputs = raw_inputs if row_basis == "declared" else []
-            decl_outputs = raw_outputs if row_basis == "declared" else []
-            binding = row.get("source_binding") if isinstance(row.get("source_binding"), dict) else {}
-            binding_status = binding.get("status") if binding.get("status") in ("verified", "stale", "missing", "unknown") else "unknown"
-            source_verified = bool(binding.get("verified") is True or binding_status == "verified")
-            item = record(
-                doc,
-                key,
-                source_schema="intract.scan/v1" if is_envelope else "intract.scan",
-                selector=f"{selector_prefix}/{i}",
-                capabilities=[key],
-                inputs=decl_inputs,
-                outputs=decl_outputs,
-                effects=strings(row.get("effects")),
-                domain=str(row.get("domain", ""))[:200],
-                priority=5,
-                target={
-                    "reported_file": row["file"][:300],
-                    "reported_line": row.get("line"),
-                    "symbol": str(row.get("name", ""))[:200] if isinstance(row.get("name"), str) else None,
-                    "symbol_id": str(row.get("symbol_id", ""))[:128] if isinstance(row.get("symbol_id"), str) else None,
-                    "source_verified": source_verified,
-                    "binding_status": binding_status,
-                },
-            )
-            item["basis"] = row_basis
-            if row_basis == "inferred":
-                item["inferred_inputs"] = raw_inputs
-                item["inferred_outputs"] = raw_outputs
-            item["forbidden"] = strings(row.get("forbidden"))
-            item["preconditions"] = strings(row.get("preconditions"))
-            item["validators"] = strings(row.get("validators"))
-            if isinstance(row.get("contract_hash"), str):
-                item["contract_hash"] = row["contract_hash"][:128]
-            if isinstance(row.get("source_hash"), str):
-                item["source_hash"] = row["source_hash"][:128]
-            item["analyzer_version"] = f"intract.scan/{envelope_version}"
-            for extra_key in ("platform", "license", "behavioral_tests", "runtime_verification", "original_requirement"):
-                if isinstance(row.get(extra_key), str) and row[extra_key].strip():
-                    item[extra_key] = row[extra_key].strip()[:200]
-            if row.get("verified_runtime") is True or row.get("runtime_verification") == "verified":
-                item["verified_runtime"] = True
-            if row.get("intentional_divergence") is True:
-                item["intentional_divergences"] = [key]
-            records.append(item)
-        if len(rows) > MAX_RECORDS:
-            gaps.append(path + ":record_limit")
-    elif isinstance(data, dict) and data.get("schema") == "redup.intent-duplication/v1":
-        groups = data.get("groups", [])
-        if isinstance(groups, list):
-            for i, grp in enumerate(groups[:MAX_RECORDS]):
-                if not isinstance(grp, dict):
-                    continue
-                cap = str(grp.get("capability") or grp.get("intent") or "")[:100]
-                classification = str(grp.get("classification") or "")[:64]
-                quality.append({
-                    "repository": str(grp.get("repository", "*")),
-                    "head_sha": grp.get("head_sha"),
-                    "outcome": classification or "intent_duplication_observation",
-                    "capability": cap,
-                    "intentional_divergence": bool(grp.get("intentional_divergence") or classification == "intentional_divergence"),
-                    "authority": "advisory_only",
-                    "evidence": evidence(doc, f"/groups/{i}"),
-                })
-    elif isinstance(data, dict) and data.get("schemaVersion") == "t2c.capability-comparison/v1":
-        pairs = data.get("pairs", [])
-        if isinstance(pairs, list):
-            for i, pair in enumerate(pairs[:MAX_RECORDS]):
-                if not isinstance(pair, dict):
-                    continue
-                cap = str(pair.get("capability") or "")[:100]
-                quality.append({
-                    "repository": str(pair.get("rightRepository") or pair.get("leftRepository") or "*"),
-                    "head_sha": (pair.get("rightProvenance") or {}).get("revision"),
-                    "outcome": str(pair.get("compatibility") or "unknown"),
-                    "capability": cap,
-                    "intentional_divergence": bool(pair.get("preservedIntentionalDivergence")),
-                    "authority": "advisory_only",
-                    "evidence": evidence(doc, f"/pairs/{i}"),
-                })
-    elif isinstance(data, dict) and data.get("schema") == "reflex.analysis/v1":
-        events = data.get("events", [])
-        if not isinstance(events, list):
-            return [], [], [path + ":invalid_reflex_events"]
-        for i, event in enumerate(events[:MAX_RECORDS]):
-            if isinstance(event, dict) and isinstance(event.get("repository"), str):
-                quality.append({"repository": event["repository"], "head_sha": event.get("head_sha"),
-                                "outcome": event.get("outcome"), "failure_code": event.get("failure_code"),
-                                "authority": "advisory_only", "evidence": evidence(doc, f"/events/{i}")})
-        if len(events) > MAX_RECORDS:
-            gaps.append(path + ":record_limit")
-    elif isinstance(data, dict) and isinstance(data.get("system"), dict) and data["system"].get("type") == "code2schema":
-        modules = data.get("modules", [])
-        if not isinstance(modules, list):
-            return [], [], [path + ":invalid_schema_modules"]
-        for mi, module in enumerate(modules[:MAX_RECORDS]):
-            if not isinstance(module, dict) or not isinstance(module.get("functions"), list):
-                gaps.append(path + ":invalid_schema_module")
-                continue
-            for fi, function in enumerate(module["functions"][:MAX_RECORDS]):
-                if len(records) >= MAX_RECORDS:
-                    gaps.append(path + ":record_limit")
-                    break
-                if not isinstance(function, dict) or not isinstance(function.get("name"), str):
-                    gaps.append(path + ":invalid_schema_function")
-                    continue
-                role = function.get("role", "unknown")
-                description = function.get("docstring") or function["name"]
-                context = (description + " " + function["name"].replace("_", " ") + " " + str(module.get("path", "")).replace("_", " ").replace("/", " ")).strip()
-                keys = concepts(context) + ["cqrs." + role]
-                fn_stage = "execute" if role == "command" else ("validate" if role == "orchestrator" else "extract")
-                records.append(record(doc, description, source_schema="code2schema.SchemaIR",
-                                      selector=f"/modules/{mi}/functions/{fi}", capabilities=keys,
-                                      effects=strings(function.get("side_effects")), stage=fn_stage, priority=3,
-                                      target={"reported_file": str(module.get("path", ""))[:300],
-                                              "symbol": function["name"][:200], "source_verified": False}))
-        if len(modules) > MAX_RECORDS:
-            gaps.append(path + ":record_limit")
-    elif isinstance(data, dict) and data.get("schema") == "code2llm.projection/v1":
-        # Bounded reuse contract (code2llm -f projections): symbol catalog with
-        # per-record provenance; no analyzer internals are vendored here.
-        entries = data.get("records", [])
-        stats = data.get("stats", {})
-        producer = data.get("producer", {})
-        version = str(producer.get("version", "")) if isinstance(producer, dict) else ""
-        if not isinstance(entries, list):
-            return [], [], [path + ":invalid_projection_records"]
-        for i, entry in enumerate(entries[:MAX_RECORDS]):
-            if (not isinstance(entry, dict) or not isinstance(entry.get("symbol"), str)
-                    or not isinstance(entry.get("file"), str)):
-                gaps.append(path + ":invalid_projection_record")
-                continue
-            kind = entry.get("kind") if isinstance(entry.get("kind"), str) else "symbol"
-            description = f"code2llm {kind}: {entry['symbol']} ({version})".strip()
-            records.append(record(doc, description, source_schema="code2llm.projection/v1",
-                                  selector=f"/records/{i}",
-                                  capabilities=["symbol.search", f"code2llm.{kind}"],
-                                  stage="extract", priority=6,
-                                  target={"reported_file": entry["file"][:300],
-                                          "symbol": entry["symbol"][:200],
-                                          "reported_line": entry.get("line"),
-                                          "source_verified": False}))
-        if len(entries) > MAX_RECORDS or (isinstance(stats, dict) and stats.get("truncated")):
-            gaps.append(path + ":record_limit")
-    return records, quality, sorted(set(gaps))
+        return _adapt_dsl_manifest(doc, data)
+    if basename == "manifest.json" or path in (".governance/manifest.json", "manifest.json"):
+        return _adapt_project_manifest(doc, data)
+    if basename.startswith("intract-") or (isinstance(data, dict) and data.get("schema") == "intract.scan/v1"):
+        return _adapt_intract(doc, data)
+    if isinstance(data, dict) and data.get("schema") == "redup.intent-duplication/v1":
+        return _adapt_redup(doc, data)
+    if isinstance(data, dict) and data.get("schemaVersion") == "t2c.capability-comparison/v1":
+        return _adapt_comparison(doc, data)
+    if isinstance(data, dict) and data.get("schema") == "reflex.analysis/v1":
+        return _adapt_reflex(doc, data)
+    if isinstance(data, dict) and isinstance(data.get("system"), dict) and data["system"].get("type") == "code2schema":
+        return _adapt_schema_ir(doc, data)
+    if isinstance(data, dict) and data.get("schema") == "code2llm.projection/v1":
+        return _adapt_projection(doc, data)
+    return [], [], []
 
 
 def adapt_code_intents_to_records(schema_ir, repo_name=""):
